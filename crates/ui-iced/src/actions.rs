@@ -341,11 +341,11 @@ impl Action {
                 ) {
                     let list = e.refresh_models(id).await.map_err(|err| {
                         AppError::Provider(localized!(lang, "Signed in, but loading models failed. Try Refresh Models. {}", "Вхід виконано, але моделі не завантажено. Натисніть «Оновити моделі». {}",
-                            error(err)
+                            lang.notice(&error(err))
                         ))
                     })?;
                     if agent.provider_kind == ProviderKind::ClaudeDesktop {
-                        return Ok(Effect::Notice(localized!(lang, "{} signed in · {} models · Turn off Usage credits in Claude to stop at your plan limit.", "{} · Вхід виконано · Моделей: {} · Вимкніть Usage credits у Claude, щоб не перевищувати ліміт плану.",agent.name,list.len())));
+                        return Ok(Effect::Notice(localized!(lang, "{} signed in · {} models · Turn off Usage credits in Claude to stop at your plan limit.", "{} · Вхід виконано · Моделей: {} · Вимкніть додаткові платні кредити в Claude, щоб не перевищувати ліміт плану.",agent.name,list.len())));
                     }
                     if list.is_empty() {
                         return Ok(Effect::Notice(

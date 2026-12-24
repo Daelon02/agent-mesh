@@ -1,9 +1,12 @@
+use crate::i18n::Translate;
+use crate::view::markdown::{LiveMessage, ParsedMessage};
 use core_domain::*;
 use orchestrator::{
     GraphScope, GraphSnapshot, MeshOrchestrator, OrchestratorEvent as Event, ProviderRegistry,
 };
 use providers::chrome_cdp::ChromeDiscovery;
 use providers::ReplyStage;
+use std::cell::RefCell;
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -281,8 +284,8 @@ impl Data {
             .get(*self.agent_index.get(&id)?)
             .map(|n| &n.agent)
     }
-    pub fn name(&self, id: AgentId) -> &str {
-        self.agent(id).map_or("Unknown", |a| &a.name)
+    pub fn name(&self, lang: UiLanguage, id: AgentId) -> &str {
+        self.agent(id).map_or(lang.tr("Unknown"), |a| &a.name)
     }
     pub fn chat(&self, id: ChatId) -> Option<&ChatThread> {
         self.chats.get(*self.chat_index.get(&id)?)
@@ -434,6 +437,7 @@ impl Data {
 // The UI advances a byte cursor at grapheme boundaries, including for final-only replies.
 #[derive(Default)]
 struct Reveal {
+    pub(crate) rendered: LiveMessage,
     shown: usize,
     step: usize,
 }
@@ -468,6 +472,9 @@ pub struct Draft {
     stages: Vec<ReplyStage>,
 }
 impl Draft {
+    pub fn body(&self, lang: UiLanguage) -> crate::view::Ui<'static> {
+        self.cursor.rendered.view(lang, self.visible())
+    }
     fn new(chat: ChatId) -> Self {
         Self {
             chat,
@@ -497,6 +504,7 @@ pub struct Completion {
 
 #[derive(Default)]
 pub struct Feed {
+    parsed: RefCell<HashMap<MessageId, ParsedMessage>>,
     pub editors: HashMap<ChatId, iced::widget::text_editor::Content>,
     pub completed: HashMap<MessageId, Completion>,
     pub data: Data,
@@ -505,7 +513,20 @@ pub struct Feed {
 }
 
 impl Feed {
+    pub fn body(&self, lang: UiLanguage, m: &ChatMessage) -> crate::view::Ui<'static> {
+        if let Some((_, cursor)) = self.finishing.get(&m.id) {
+            return cursor.rendered.view(lang, self.displayed(m));
+        }
+        self.parsed
+            .borrow_mut()
+            .entry(m.id)
+            .or_insert_with(|| ParsedMessage::new(&m.content, m.role == MessageRole::User))
+            .view(lang)
+    }
+
     pub fn replace(&mut self, data: Data) {
+        let visible: HashSet<_> = data.history.values().flatten().map(|m| m.id).collect();
+        self.parsed.get_mut().retain(|id, _| visible.contains(id));
         self.editors.retain(|id, _| data.chat(*id).is_some());
         for id in [data.selection.chat, data.selection.split]
             .into_iter()

@@ -60,6 +60,81 @@ pub fn subscription() -> Subscription<Msg> {
     })
 }
 
+// Quota windows can be prefixed by a provider's own model group. Preserve
+// that name verbatim and localize only the period reported by the client.
+fn window_label(lang: UiLanguage, raw: &str) -> String {
+    if lang == UiLanguage::English {
+        return raw.to_owned();
+    }
+    let (group, window) = raw
+        .rsplit_once(" / ")
+        .map_or((None, raw), |(name, period)| (Some(name), period));
+    let (period, model) = window
+        .split_once(" · ")
+        .map_or((window, None), |(p, m)| (p, Some(m)));
+    let localized = match period {
+        "Weekly" => "Тижневий ліміт".into(),
+        "Daily" => "Добовий ліміт".into(),
+        "Monthly" => "Місячний ліміт".into(),
+        "Primary" => "Основний ліміт".into(),
+        "Secondary" => "Додатковий ліміт".into(),
+        _ => duration_uk(period).unwrap_or_else(|| period.to_owned()),
+    };
+    let mut label = String::new();
+    if let Some(name) = group {
+        label.push_str(name);
+        label.push_str(" / ");
+    }
+    label.push_str(&localized);
+    if let Some(name) = model {
+        label.push_str(" · ");
+        label.push_str(name);
+    }
+    label
+}
+
+fn duration_uk(value: &str) -> Option<String> {
+    let mut parts = value.split_ascii_whitespace();
+    let mut result = String::new();
+    while let Some(part) = parts.next() {
+        let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let (number, suffix) = part.split_at(digits);
+        let unit = if suffix.is_empty() {
+            parts.next()?
+        } else {
+            suffix
+        };
+        let uk = match unit {
+            "d" | "day" | "days" => "дн.",
+            "h" | "hour" | "hours" => "год",
+            "m" | "min" | "minute" | "minutes" => "хв",
+            "s" | "sec" | "second" | "seconds" => "с",
+            _ => return None,
+        };
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.push_str(number);
+        result.push(' ');
+        result.push_str(uk);
+    }
+    (!result.is_empty()).then_some(result)
+}
+
+fn reset_label(lang: UiLanguage, reset: &str) -> String {
+    match lang {
+        UiLanguage::English => format!("Resets {reset}"),
+        UiLanguage::Ukrainian if reset == "now" => "Оновлення зараз".into(),
+        UiLanguage::Ukrainian => match duration_uk(reset.strip_prefix("in ").unwrap_or(reset)) {
+            Some(duration) => format!("Оновлення через {duration}"),
+            None => format!("Оновлення · {reset}"),
+        },
+    }
+}
+
 pub(super) fn summary(lang: UiLanguage, report: &Usage, source: Source) -> Ui<'static> {
     let mut body = column![].spacing(12);
     if let Some(plan) = &report.plan {
@@ -72,7 +147,13 @@ pub(super) fn summary(lang: UiLanguage, report: &Usage, source: Source) -> Ui<'s
     for limit in &report.limits {
         let label = match limit.left {
             Remaining::Percent(p) => {
-                localized!(lang, "{p:.1}% left", "Залишилось {p:.1}%").replace(".0%", "%")
+                let value =
+                    localized!(lang, "{p:.1}% left", "Залишилось {p:.1}%").replace(".0%", "%");
+                if lang == UiLanguage::Ukrainian {
+                    value.replace('.', ",")
+                } else {
+                    value
+                }
             }
             Remaining::Count(left, Some(total)) => {
                 localized!(lang, "{left} / {total} left", "Залишилось {left} з {total}")
@@ -81,7 +162,7 @@ pub(super) fn summary(lang: UiLanguage, report: &Usage, source: Source) -> Ui<'s
         };
         body = body.push(
             row![
-                text(limit.label.to_owned()).size(14).width(Fill),
+                text(window_label(lang, &limit.label)).size(14).width(Fill),
                 title(label, 14)
             ]
             .spacing(8)
@@ -104,11 +185,7 @@ pub(super) fn summary(lang: UiLanguage, report: &Usage, source: Source) -> Ui<'s
             ));
         }
         if let Some(reset) = &limit.reset {
-            body = body.push(note(localized!(
-                lang,
-                "Resets {reset}",
-                "Оновлення {reset}"
-            )));
+            body = body.push(note(reset_label(lang, reset)));
         }
     }
     if let Some(credits) = report.credits {
@@ -207,4 +284,26 @@ pub(super) fn popup<'a>(
             .padding(iced::Padding::default().left(60).bottom(74))
     ]
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_periods_preserve_models_and_external_dates() {
+        let uk = UiLanguage::Ukrainian;
+        assert_eq!(
+            window_label(uk, "Gemini Pro / 5 hours"),
+            "Gemini Pro / 5 год"
+        );
+        assert_eq!(
+            window_label(uk, "Weekly · Sonnet"),
+            "Тижневий ліміт · Sonnet"
+        );
+        assert_eq!(window_label(uk, "Gemini Flash"), "Gemini Flash");
+        assert_eq!(reset_label(uk, "23m"), "Оновлення через 23 хв");
+        assert_eq!(reset_label(uk, "12:30 UTC"), "Оновлення · 12:30 UTC");
+        assert_eq!(reset_label(UiLanguage::English, "in 23m"), "Resets in 23m");
+    }
 }

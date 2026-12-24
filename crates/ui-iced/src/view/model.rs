@@ -11,6 +11,68 @@ const PAD: f32 = 6.;
 const PLACEHOLDER: &str = "Select model";
 const HANDLE_SPACE: f32 = FONT_SIZE as f32 + 3. * PAD;
 
+// The remaining header space can change before Windows resizes the window
+// for the new DPI. Keep the status dot and tooltip when the caption won't fit.
+pub(super) fn caption(label: String, split: bool, has_pin: bool) -> Ui<'static> {
+    let text = container(text(label).size(12).color(MUTED)).padding(iced::Padding::ZERO.left(6));
+    Element::new(Caption {
+        content: text.into(),
+        reserve: (if has_pin { 28. } else { 0. }) + if split { 60. } else { 0. },
+        max_width: if split { 142. } else { 202. },
+    })
+}
+
+struct Caption {
+    content: Ui<'static>,
+    reserve: f32,
+    max_width: f32,
+}
+
+impl Widget<Msg, Theme, Renderer> for Caption {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(
+        &self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let natural = self
+            .content
+            .as_widget()
+            .layout(tree, renderer, &layout::Limits::NONE);
+        let width = natural.size().width.min(self.max_width);
+        if width + self.reserve > limits.max().width {
+            layout::Node::new(Size::ZERO)
+        } else {
+            layout::Node::with_children(Size::new(width, natural.size().height), vec![natural])
+        }
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if let Some(content) = layout.children().next() {
+            self.content
+                .as_widget()
+                .draw(tree, renderer, theme, style, content, cursor, viewport);
+        }
+    }
+}
+
 pub(super) fn picker(
     lang: UiLanguage,
     id: ChatId,

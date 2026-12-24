@@ -1,4 +1,6 @@
 //! Localize application labels only. User names, chat text and model IDs are opaque.
+mod feedback;
+
 use core_domain::UiLanguage;
 use std::borrow::Cow;
 
@@ -89,7 +91,7 @@ impl Translate for UiLanguage {
             "Chrome selectors" => "Селектори Chrome",
             "Claude Code requires Pro, Max or Ultra. Claude Free is unsupported." => "Для Claude Code потрібен Pro, Max або Ultra. Claude Free не підтримується.",
             "Claude Code · Pro, Max or Ultra required" => "Для Claude Code потрібен Pro, Max або Ultra",
-            "Claude Free does not include Claude Code. If you see “Choose a plan”, cancel here and use an account with Pro, Max or Ultra." => "Claude Free не надає доступу до Claude Code. Якщо бачите «Choose a plan», скасуйте вхід і виберіть акаунт Pro, Max або Ultra.",
+            "Claude Free does not include Claude Code. If you see “Choose a plan”, cancel here and use an account with Pro, Max or Ultra." => "Claude Free не надає доступу до Claude Code. Якщо бачите пропозицію вибрати план, скасуйте вхід і виберіть акаунт Pro, Max або Ultra.",
             "Clear all drafts?" => "Очистити всі чернетки?",
             "Clear all" => "Очистити всі",
             "Clipboard unavailable." => "Буфер обміну недоступний.",
@@ -119,6 +121,7 @@ impl Translate for UiLanguage {
             "Copy name" => "Копіювати назву",
             "Copy text" => "Копіювати текст",
             "Copy" => "Копіювати",
+            "Copy LaTeX" => "Копіювати LaTeX",
             "Could not decode image." => "Не вдалося прочитати зображення.",
             "Could not open the data folder." => "Не вдалося відкрити папку даних.",
             "Could not process attachment." => "Не вдалося обробити вкладення.",
@@ -170,7 +173,7 @@ impl Translate for UiLanguage {
             "Fork" => "Відгалузити",
             "Forwarded" => "Передано",
             "From" => "Від кого",
-            "General & Input" => "Загальні та введення",
+            "General & Input" => "Загальні параметри",
             "Global Instructions" => "Спільні інструкції",
             "Graph" => "Граф",
             "Group agents, keep separate chats and connect their replies." => "Групуйте агентів, ведіть окремі чати та передавайте відповіді між ними.",
@@ -180,8 +183,8 @@ impl Translate for UiLanguage {
             "Idle" => "У спокої",
             "Import chats" => "Імпортувати чати",
             "Import selected" => "Імпортувати вибрані",
-            "In ChatGPT, open Settings → Data Controls → Export Data. Choose the ZIP or conversations JSON files from the export." => "У ChatGPT відкрийте Settings → Data Controls → Export Data. Виберіть ZIP або файли JSON з експортованими чатами.",
-            "In Claude Desktop, open Settings → Privacy → Export data. Choose the ZIP or conversations JSON files from the export." => "У Claude Desktop відкрийте Settings → Privacy → Export data. Виберіть ZIP або файли JSON з експортованими чатами.",
+            "In ChatGPT, open Settings → Data Controls → Export Data. Choose the ZIP or conversations JSON files from the export." => "У ChatGPT відкрийте «Налаштування» → «Керування даними» → «Експортувати дані». Виберіть ZIP або файли JSON з експортованими чатами.",
+            "In Claude Desktop, open Settings → Privacy → Export data. Choose the ZIP or conversations JSON files from the export." => "У Claude Desktop відкрийте «Налаштування» → «Приватність» → «Експортувати дані». Виберіть ZIP або файли JSON з експортованими чатами.",
             "Inbox" => "Вхідні",
             "Incoming" => "Вхідні",
             "Inspector" => "Інспектор",
@@ -327,7 +330,8 @@ impl Translate for UiLanguage {
             "Select model" => "Вибрати модель",
             "Selected Edge" => "Вибраний зв’язок",
             "Send a message to start this conversation." => "Надішліть повідомлення, щоб почати розмову.",
-            "Send shortcut" => "Клавіша надсилання",
+            "Send" => "Надіслати",
+            "Send shortcut" => "Надсилання повідомлень",
             "Sending shares up to 128 KiB of recent imported text with this agent. Files and tool calls are excluded." => "Під час надсилання агент отримає до 128 КіБ останнього імпортованого тексту без файлів і викликів інструментів.",
             "Set AGENT_MESH_CHROME_PATH to override Chrome detection. AGENT_MESH_ANTIGRAVITY_URL sets the default local bridge." => "AGENT_MESH_CHROME_PATH задає шлях до Chrome. AGENT_MESH_ANTIGRAVITY_URL визначає адресу локального мосту.",
             "Settings · Ctrl+," => "Налаштування · Ctrl+,",
@@ -389,7 +393,15 @@ impl Translate for UiLanguage {
             "← Source removed" => "← Джерело видалено",
             "↑ ↓   Navigate       Enter   Select" => "↑ ↓   Навігація       Enter   Вибрати",
             "→ Sent to" => "→ Передано до",
-            _ => english,
+            "Graphite Teal" => "Графіт і м’ята",
+            "Obsidian Amber" => "Обсидіан і бурштин",
+            "Minimal Mono" => "Монохром",
+            "Nord" => "Північ",
+            "Unknown" => "Невідомий агент",
+            "Data folder" => "Папка даних",
+            "Unsupported data directory" => "Непідтримувана папка даних",
+            "Set AGENT_MESH_DATA_DIR to a writable directory" => "Вкажіть доступну для запису папку в AGENT_MESH_DATA_DIR",
+            _ => feedback::ukrainian(english),
         }
     }
 
@@ -400,10 +412,20 @@ impl Translate for UiLanguage {
                 ("Connection rejected · ", "Зв’язок відхилено"),
                 ("authentication error: ", "Помилка входу"),
                 ("provider error: ", "Помилка провайдера"),
+                ("graph error: ", "Помилка графа"),
+                ("OAuth configuration: ", "Налаштування OAuth"),
                 ("not found: ", "Не знайдено"),
                 ("secret store error: ", "Помилка сховища облікових даних"),
             ] {
                 if let Some(reason) = message.strip_prefix(prefix) {
+                    let reason = reason
+                        .strip_prefix("OAuth configuration: ")
+                        .unwrap_or(reason);
+                    if let Some(code) = reason.strip_prefix("desktop bridge returned HTTP ") {
+                        return Cow::Owned(format!(
+                            "{label} · Локальний міст повернув HTTP {code}"
+                        ));
+                    }
                     return Cow::Owned(format!("{label} · {}", self.tr(reason)));
                 }
             }

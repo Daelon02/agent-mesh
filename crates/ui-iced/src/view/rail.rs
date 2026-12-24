@@ -1,6 +1,6 @@
 use super::drag::{Directory, Row};
 use super::*;
-use iced::widget::canvas::{Frame, Path, Stroke};
+use iced::widget::canvas::{Path, Stroke};
 use iced::widget::column;
 use iced::widget::{tooltip, tooltip::Position};
 
@@ -8,7 +8,7 @@ const ON: Color = RAISED;
 const DIM: Color = MUTED;
 const LABEL: Color = TEXT;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Icon {
     Search,
     Inbox,
@@ -31,21 +31,26 @@ pub(super) enum Icon {
 }
 struct Glyph(Icon, Color);
 impl canvas::Program<Msg> for Glyph {
-    type State = ();
+    type State = IconCache;
     fn draw(
         &self,
-        _: &(),
+        state: &IconCache,
         renderer: &iced::Renderer,
         theme: &Theme,
         b: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        // Tiny Skia clips geometry in window coordinates before translation.
-        let mut f = Frame::new(renderer, Size::new(b.width + b.x, b.height + b.y));
+        let color = tint(theme, self.1);
+        state.draw(renderer, b, Some(self.0), color, |f| self.0.paint(f, color))
+    }
+}
+
+impl Icon {
+    fn paint(self, f: &mut canvas::Frame, color: Color) {
         let pt = Point::new;
         let stroke = Stroke::default()
             .with_width(1.35)
-            .with_color(tint(theme, self.1))
+            .with_color(color)
             .with_line_cap(canvas::LineCap::Round)
             .with_line_join(canvas::LineJoin::Round);
         let lines = |points: &[(f32, f32)]| {
@@ -68,7 +73,7 @@ impl canvas::Program<Msg> for Glyph {
                             pt(x.min(u) - 0.65, y.min(v) - 0.65),
                             Size::new((x - u).abs() + 1.3, (y - v).abs() + 1.3),
                         ),
-                        tint(theme, self.1),
+                        color,
                     );
                     return;
                 }
@@ -76,7 +81,7 @@ impl canvas::Program<Msg> for Glyph {
             f.stroke(&lines(points), stroke)
         };
         use Icon::*;
-        match self.0 {
+        match self {
             Plus => {
                 line(&[(3., 9.), (15., 9.)]);
                 line(&[(9., 3.), (9., 15.)]);
@@ -91,10 +96,7 @@ impl canvas::Program<Msg> for Glyph {
                 line(&[(3.5, 8.), (9., 2.5), (14.5, 8.)]);
                 line(&[(9., 2.5), (9., 15.5)]);
             }
-            Stop => f.fill(
-                &Path::rectangle(pt(4., 4.), Size::new(10., 10.)),
-                tint(theme, self.1),
-            ),
+            Stop => f.fill(&Path::rectangle(pt(4., 4.), Size::new(10., 10.)), color),
             Search => {
                 line(&[(12., 12.), (16., 16.)]);
                 f.stroke(&Path::circle(pt(7., 7.), 5.5), stroke);
@@ -193,12 +195,11 @@ impl canvas::Program<Msg> for Glyph {
                 }
             }
         }
-        vec![f.into_geometry()]
     }
 }
 
 pub(super) fn icon(kind: Icon, color: Color) -> Ui<'static> {
-    canvas(Glyph(kind, color)).width(18).height(18).into()
+    surface_canvas(Glyph(kind, color), 18)
 }
 pub(super) fn tip<'a>(item: Ui<'a>, s: impl Into<String>) -> Ui<'a> {
     tooltip(item, text(s.into()).size(13), Position::FollowCursor)
@@ -297,7 +298,7 @@ fn chat_row(
     let model = data.model(c.id).map_or(lang.tr("Default"), |m| &m.0);
     let agent = data.agent(c.agent_id);
     let ai = agent.map_or("", |a| provider(a.provider_kind));
-    let mut details = format!("{}  ·  {}  ·  {}", data.name(c.agent_id), ai, model);
+    let mut details = format!("{}  ·  {}  ·  {}", data.name(lang, c.agent_id), ai, model);
     let color = if data.active(c.id) {
         ACCENT
     } else if selected {
@@ -588,7 +589,7 @@ impl App {
                 if q.is_empty()
                     || [
                         c.title.as_str(),
-                        d.name(c.agent_id),
+                        d.name(lang, c.agent_id),
                         ai,
                         d.model(c.id).map_or("", |m| &m.0),
                         preview.map_or("", String::as_str),

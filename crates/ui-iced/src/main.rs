@@ -633,7 +633,7 @@ impl App {
                         self.notice = Some((
                             format!(
                                 "{} · {}",
-                                self.feed.data.name(id),
+                                self.feed.data.name(self.language(), id),
                                 self.language().tr(status)
                             ),
                             false,

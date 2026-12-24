@@ -495,7 +495,7 @@ impl canvas::Program<Msg> for Board<'_> {
         &self,
         state: &Gesture,
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
@@ -504,6 +504,10 @@ impl canvas::Program<Msg> for Board<'_> {
             renderer,
             Size::new(bounds.x + bounds.width, bounds.y + bounds.height),
         );
+        f.translate(bounds.position() - Point::ORIGIN);
+        // Invalidate the full board, including antialiased strokes at the
+        // edges of paths, when Tiny Skia recomputes canvas damage.
+        f.fill_rectangle(Point::ORIGIN, bounds.size(), theme.palette().background);
         let cam = self.camera(bounds.size());
         let spacing = (26. * cam.scale).max(15.);
         let mut x = cam.pan.x.rem_euclid(spacing);

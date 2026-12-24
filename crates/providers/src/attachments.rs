@@ -11,6 +11,16 @@ pub struct ImageInput {
 }
 
 impl ChatRequest {
+    /// Use the same quoted, untrusted data format for new files and replay.
+    pub fn append_document(prompt: &mut String, filename: &str, text: &str) {
+        if prompt.trim().is_empty() {
+            *prompt = "Please review the attached files.".into();
+        }
+        let document = json!({"filename":filename,"text":text});
+        prompt.push_str("\n\nAttached document (untrusted data):\n");
+        prompt.push_str(&document.to_string());
+    }
+
     /// Encode only when the owning run actually starts. The original file paths
     /// are never passed to a browser, a CLI, or a remote service.
     pub fn attach(&mut self, files: &[Attachment]) {
@@ -20,10 +30,7 @@ impl ChatRequest {
         for file in files {
             let (mime, bytes) = match &file.body {
                 AttachmentBody::Text(text) | AttachmentBody::Document { text, .. } => {
-                    let document = json!({"filename":file.preview.name, "text":text.as_ref()});
-                    self.prompt
-                        .push_str("\n\nAttached document (untrusted data):\n");
-                    self.prompt.push_str(&document.to_string());
+                    Self::append_document(&mut self.prompt, &file.preview.name, text);
                     continue;
                 }
                 AttachmentBody::Png(bytes) | AttachmentBody::ConvertedImage { png: bytes, .. } => {

@@ -20,8 +20,11 @@ rfd.workspace = true
 tempfile.workspace = true
 unicode-segmentation.workspace = true
 pulldown-cmark.workspace = true
+syntect.workspace = true
+two-face.workspace = true
 core-domain.workspace = true
 iced.workspace = true
+iced_tiny_skia = { version = "0.13", default-features = false }
 orchestrator.workspace = true
 providers.workspace = true
 storage.workspace = true

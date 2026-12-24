@@ -100,8 +100,8 @@ impl App {
                         link(
                             format!(
                                 "{} → {}",
-                                short(d.name(p.source_agent_id), 18),
-                                short(d.name(p.target_agent_id), 18)
+                                short(d.name(lang, p.source_agent_id), 18),
+                                short(d.name(lang, p.target_agent_id), 18)
                             ),
                             jump
                         ),
@@ -259,17 +259,16 @@ impl App {
         let model_label = format!("{} · {}", provider(agent.provider_kind), model);
         let pill = row![
             container(Space::new(6, 6)).style(move |_| surface(color, 3.)),
-            text(short(&model_label, if split { 24 } else { 32 }))
-                .size(12)
-                .color(MUTED)
-                .wrapping(text::Wrapping::None)
+            model::caption(
+                short(&model_label, if split { 24 } else { 32 }),
+                split,
+                chat.is_some()
+            )
         ]
-        .align_y(Center)
-        .spacing(6);
+        .align_y(Center);
         let pill = rail::tip(
             container(pill)
                 .padding([4, 9])
-                .max_width(if split { 166 } else { 226 })
                 .clip(true)
                 .style(|_| surface(PANEL, 13.))
                 .into(),

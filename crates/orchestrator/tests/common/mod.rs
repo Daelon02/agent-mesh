@@ -37,7 +37,7 @@ pub struct Probe {
     pub logins: AtomicUsize,
 }
 
-struct Factory(Arc<Probe>);
+pub struct Factory(pub Arc<Probe>);
 
 impl ProviderFactory for Factory {
     fn resolve(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>> {

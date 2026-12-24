@@ -11,6 +11,80 @@ use std::sync::atomic::Ordering;
 const AUTO: EdgeMode = EdgeMode::Auto { max_hops: 2 };
 
 #[tokio::test]
+async fn oauth_reopens_documents_and_limits_replay_to_recent_completed_turns() -> AppResult<()> {
+    use orchestrator::MeshOrchestrator;
+    use std::sync::Arc;
+    use storage::SqliteRepository;
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("history.db").display());
+    let probe = Arc::new(Probe::default());
+    let factory = Arc::new(Factory(probe.clone()));
+    let engine = MeshOrchestrator::new(
+        Arc::new(SqliteRepository::connect_and_migrate(&url).await?),
+        factory.clone(),
+    );
+    let ws = engine.create_workspace("local").await?.id;
+    engine
+        .create_agent(&agent(B, ws, ProviderKind::ChatGpt))
+        .await?;
+    let chat = engine.create_chat(B, "files").await?.id;
+    let documents = ["file.pdf", "readme.docx", "note.txt"]
+        .into_iter()
+        .map(|name| {
+            let content = "зразок".repeat(900);
+            Attachment {
+                preview: AttachmentPreview {
+                    name: name.into(),
+                    size: content.len() as u32,
+                    thumbnail: None,
+                },
+                body: AttachmentBody::Text(content.into()),
+            }
+        })
+        .collect();
+    engine
+        .send_with_attachments(chat, "read", documents)
+        .await?;
+    engine.wait_idle().await;
+    drop(engine);
+    let engine = MeshOrchestrator::new(
+        Arc::new(SqliteRepository::connect_and_migrate(&url).await?),
+        factory,
+    );
+    for question in ["details", "again"] {
+        engine.send_user_message(chat, question).await?;
+        engine.wait_idle().await;
+    }
+    {
+        let calls = probe.calls.lock().await;
+        assert!(calls[0].history.is_empty());
+        let first = &calls[1].history[0].0;
+        assert!(
+            first.contains("file.pdf")
+                && first.contains("readme.docx")
+                && first.contains("note.txt")
+        );
+        assert!(first.contains("зразок") && first.len() < calls[0].prompt.len());
+        assert_eq!(calls[2].history.len(), 2);
+        assert_eq!(calls[2].history[1].0, "details");
+    }
+    for question in ["🦀".repeat(36_000), "recent".into(), "current".into()] {
+        engine.send_user_message(chat, &question).await?;
+        engine.wait_idle().await;
+    }
+    let calls = probe.calls.lock().await;
+    let huge = &calls[4].history;
+    assert_eq!(huge.len(), 1);
+    assert!(huge[0].0.len() + huge[0].1.len() <= 256 * 1024);
+    assert!(huge[0].0.ends_with('🦀') && huge[0].1.ends_with("🦀)"));
+    assert_eq!(
+        calls[5].history,
+        vec![("recent".into(), "ChatGpt(recent)".into())]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_routes_across_projects_and_rejects_global_cycles() -> AppResult<()> {
     let mesh = Mesh::new().await?;
     let e = &mesh.engine;

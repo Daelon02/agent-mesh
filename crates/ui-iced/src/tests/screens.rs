@@ -1,0 +1,790 @@
+//! Exercise the actual Tiny Skia display lists, including Iced overlays.
+use super::*;
+use iced::{mouse::Cursor, Rectangle};
+use iced_widget::graphics::{damage, text::Text, Viewport};
+
+#[tokio::test]
+async fn structured_reply_with_code_math_and_table() -> AppResult<()> {
+    let (e, mut selection) = fixture().await?;
+    selection.split = None;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    app.settings.values.ui_language = UiLanguage::Ukrainian;
+    let mut data = Data::load(&e, selection).await?;
+    let answer = r#"# Огляд результатів
+
+Використаємо **дані** з таблиці для $\alpha_i$ і \(x^2\).
+
+| Етап | Стан | Кількість |
+| :--- | :---: | ---: |
+| Аналіз | **Готово** | 42 |
+| Перевірка | ~~Чекає~~ | 8 |
+
+> - [x] Зібрати дані
+> - [ ] Перевірити результат
+
+$$\frac{1}{n}\sum_{i=1}^{n} \sqrt{x_i^2 + 1} \Rightarrow \begin{pmatrix}a&b\\c&d\end{pmatrix}$$
+
+~~~rust
+fn total(items: &[u32]) -> u32 {
+    items.iter().sum()
+}
+~~~"#;
+    data.history
+        .insert(CHAT, vec![Arc::new(message(55, CHAT, answer))]);
+    app.feed.replace(data);
+    capture(&app, 1320, 950, "ux5")?;
+    check_selection(&app)?;
+    let labels = check_frame(&app, "ux5-hover", &[(288., 178.), (26., 76.)], 1.5, None)?;
+    assert!(labels.iter().any(|s| s == "Копіювати LaTeX"));
+    Ok(())
+}
+
+fn check_selection(app: &App) -> AppResult<()> {
+    use iced::mouse::{Button, Event};
+    let viewport = Viewport::with_physical_size(Size::new(1320, 950), 1.);
+    let theme = view::theme(app.settings.values.theme_preset);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let mut ui = UserInterface::build(
+        app.view(),
+        viewport.logical_size(),
+        Default::default(),
+        &mut renderer,
+    );
+    let before = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+    let origin = renderer
+        .layers()
+        .iter()
+        .flat_map(|layer| layer.text.iter().flat_map(|batch| batch.as_slice()))
+        .find_map(|text| {
+            let Text::Paragraph {
+                paragraph,
+                position,
+                transformation,
+                ..
+            } = text
+            else {
+                return None;
+            };
+            paragraph
+                .upgrade()?
+                .buffer()
+                .lines
+                .first()?
+                .text()
+                .starts_with("Використаємо")
+                .then_some(*position * *transformation)
+        })
+        .ok_or_else(|| AppError::Validation("missing selectable paragraph".into()))?;
+    let start = Point::new(origin.x + 1., origin.y + 10.);
+    let end = Point::new(origin.x + 170., start.y);
+    for (point, event) in [
+        (start, Event::ButtonPressed(Button::Left)),
+        (end, Event::CursorMoved { position: end }),
+        (end, Event::ButtonReleased(Button::Left)),
+    ] {
+        let _ = ui.update(
+            &[iced::Event::Mouse(event)],
+            Cursor::Available(point),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+    }
+    let selected = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+    let changed = before
+        .pixels()
+        .iter()
+        .zip(selected.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(changed > 1000, "missing selection highlight");
+    snapshot("selection", 1., selected)?;
+    let _ = ui.update(
+        &[iced::Event::Mouse(Event::ButtonPressed(Button::Left))],
+        Cursor::Available(Point::new(900., 720.)),
+        &mut renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut Vec::new(),
+    );
+    let after = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+    assert!(
+        before.data() == after.data(),
+        "selection remained after outside click"
+    );
+    Ok(())
+}
+
+fn labels(renderer: &mut iced::Renderer) -> Vec<String> {
+    let mut values = Vec::new();
+    for layer in renderer.layers() {
+        for text in layer.text.iter().flat_map(|item| item.as_slice()) {
+            match text {
+                Text::Paragraph { paragraph, .. } => {
+                    if let Some(p) = paragraph.upgrade() {
+                        values.extend(p.buffer().lines.iter().map(|line| line.text().to_owned()));
+                    }
+                }
+                Text::Cached { content, .. } => values.push(content.clone()),
+                _ => {}
+            }
+        }
+    }
+    values
+}
+
+fn draw_screen(app: &App, name: &str, points: &[(f32, f32)]) -> AppResult<Vec<String>> {
+    check_scales(app, name, points, None)
+}
+
+fn check_scales(
+    app: &App,
+    name: &str,
+    points: &[(f32, f32)],
+    click: Option<Point>,
+) -> AppResult<Vec<String>> {
+    let baseline = check_frame(app, name, points, 1.0, click)?;
+    for scale in [1.5, 1.75] {
+        check_frame(app, name, points, scale, click)?;
+    }
+    Ok(baseline)
+}
+
+fn snapshot(name: &str, scale: f64, mut frame: tiny_skia::Pixmap) -> AppResult<()> {
+    if let Some(dir) = std::env::var_os("MESH_UI_SNAPSHOTS") {
+        for px in frame.data_mut().as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        let prefix = if scale > 1.25 {
+            format!("{:.0}-", scale * 100.)
+        } else {
+            String::new()
+        };
+        frame
+            .save_png(PathBuf::from(dir).join(format!("{prefix}{name}.png")))
+            .map_err(|err| AppError::Validation(err.to_string()))?;
+    }
+    Ok(())
+}
+
+fn check_frame(
+    app: &App,
+    name: &str,
+    points: &[(f32, f32)],
+    scale: f64,
+    click: Option<Point>,
+) -> AppResult<Vec<String>> {
+    let w = (1060. * scale).round() as u32;
+    let h = (690. * scale).round() as u32;
+    let viewport = Viewport::with_physical_size(Size::new(w, h), scale);
+    let size = viewport.logical_size();
+    let bounds = Rectangle::with_size(size);
+    let theme = view::theme(app.settings.values.theme_preset);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let mut ui = UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut pix =
+        tiny_skia::Pixmap::new(w, h).ok_or_else(|| AppError::Validation("pixmap".into()))?;
+    let mut mask = tiny_skia::Mask::new(w, h).ok_or_else(|| AppError::Validation("mask".into()))?;
+    if let Some(p) = click {
+        use iced::mouse::{Button, Event};
+        let _ = ui.update(
+            &[
+                iced::Event::Mouse(Event::CursorMoved { position: p }),
+                iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
+                iced::Event::Mouse(Event::ButtonReleased(Button::Left)),
+            ],
+            Cursor::Available(p),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+    }
+    let mut previous = Vec::new();
+    let mut seen = Vec::new();
+    for &(x, y) in [(0., 0.)].iter().chain(points).chain(&[(0., 0.)]) {
+        let position = Point::new(x, y);
+        let cursor = Cursor::Available(position);
+        let _ = ui.update(
+            &[iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position,
+            })],
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &theme,
+            &iced_widget::core::renderer::Style {
+                text_color: theme.palette().text,
+            },
+            cursor,
+        );
+        let current = renderer.layers();
+        let rects = if previous.is_empty() {
+            vec![bounds]
+        } else {
+            damage::group(
+                damage::diff(
+                    &previous,
+                    current,
+                    |l| vec![l.bounds],
+                    iced_tiny_skia::Layer::damage,
+                ),
+                bounds,
+            )
+        };
+        previous = current.to_vec();
+        seen.extend(labels(&mut renderer));
+        renderer.draw::<&str>(
+            &mut pix.as_mut(),
+            &mut mask,
+            &viewport,
+            &rects,
+            theme.palette().background,
+            &[],
+        );
+        let mut full = pix.clone();
+        renderer.draw::<&str>(
+            &mut full.as_mut(),
+            &mut mask,
+            &viewport,
+            &[bounds],
+            theme.palette().background,
+            &[],
+        );
+        let max = pix
+            .data()
+            .iter()
+            .zip(full.data())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or_default();
+        // Integer compositing may round antialiased edges by 1–2 channel
+        // levels. Stale strokes and pixels bleeding through a popup exceed this.
+        assert!(
+            max <= 2,
+            "{name} at ({x}, {y}), scale {scale}: channel error {max}"
+        );
+        if points.first() == Some(&(x, y)) {
+            if matches!(name, "tooltips" | "scaled-tooltips") {
+                // A full and incremental frame can agree but both draw
+                // a glyph outside its control when DPI scales only the path.
+                // Check the bright attachment cross inside the composer.
+                let cx = (362. * scale).round() as u32;
+                let cy = (645. * scale).round() as u32;
+                let lit = (cy - 3..=cy + 3)
+                    .flat_map(|y| (cx - 3..=cx + 3).map(move |x| (x, y)))
+                    .filter_map(|(x, y)| full.pixel(x, y))
+                    .filter(|pixel| pixel.green() > 145)
+                    .count();
+                assert!(lit >= 6, "Missing attachment icon at scale {scale}");
+            }
+            snapshot(name, scale, full)?;
+        }
+    }
+    seen.sort();
+    seen.dedup();
+
+    Ok(seen)
+}
+
+// Tiny Skia resets its damage history when the backing surface changes size,
+// but Iced keeps the widget tree and canvas caches across a relayout.
+fn render_surface(
+    ui: &mut UserInterface<'_, Msg, iced::Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+    theme: &iced::Theme,
+    viewport: &Viewport,
+) -> AppResult<tiny_skia::Pixmap> {
+    let Size { width, height } = viewport.physical_size();
+    let mut frame = tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| AppError::Validation("pixmap".into()))?;
+    let mut mask =
+        tiny_skia::Mask::new(width, height).ok_or_else(|| AppError::Validation("mask".into()))?;
+    ui.draw(
+        renderer,
+        theme,
+        &iced_widget::core::renderer::Style {
+            text_color: theme.palette().text,
+        },
+        Cursor::Unavailable,
+    );
+    renderer.draw::<&str>(
+        &mut frame.as_mut(),
+        &mut mask,
+        viewport,
+        &[Rectangle::with_size(viewport.logical_size())],
+        theme.palette().background,
+        &[],
+    );
+    Ok(frame)
+}
+
+fn resize_sequence(app: &App, name: &str) -> AppResult<()> {
+    let steps = [1.5_f64, 1.75].into_iter().flat_map(|scale| {
+        let min_w = (1060. * scale).round() as u32;
+        let min_h = (690. * scale).round() as u32;
+        let wide = (1320. * scale) as u32;
+        let tall = (840. * scale) as u32;
+        [
+            (wide, tall),
+            // Full HD can leave less than the requested logical minimum
+            // when the window is maximized on a high-DPI display.
+            (1920, 1080),
+            (min_w, tall),
+            (min_w, min_h),
+            (min_w + 1, min_h + 1),
+            (wide, min_h),
+            (wide, tall),
+        ]
+        .map(|(w, h)| (Viewport::with_physical_size(Size::new(w, h), scale), None))
+    });
+    check_sequence(app, name, steps, |_, size| {
+        format!("resize-{name}-{}x{}", size.width, size.height)
+    })
+}
+
+fn monitor_sequence(app: &App, name: &str) -> AppResult<()> {
+    // Visit every directed pair, including immediate returns across the seam.
+    // Winit can deliver ScaleFactorChanged before the physical resize.
+    let scales = [
+        100, 125, 150, 175, 100, 150, 100, 175, 125, 175, 150, 125, 100,
+    ];
+    let physical = |percent: u32| Size::new(1320 * percent / 100, 840 * percent / 100);
+    let initial = (Viewport::with_physical_size(physical(100), 1.), None);
+    let crossings = scales.windows(2).enumerate().flat_map(|(index, pair)| {
+        let scale = f64::from(pair[1]) / 100.;
+        let position = Point::new(if index % 2 == 0 { -1200. } else { 50. }, 40.);
+        [
+            (
+                Viewport::with_physical_size(physical(pair[0]), scale),
+                Some(position),
+            ),
+            (Viewport::with_physical_size(physical(pair[1]), scale), None),
+        ]
+    });
+    check_sequence(
+        app,
+        name,
+        std::iter::once(initial).chain(crossings),
+        |step, _| format!("monitor-{name}-{step:02}"),
+    )
+}
+
+fn check_sequence(
+    app: &App,
+    name: &str,
+    steps: impl IntoIterator<Item = (Viewport, Option<Point>)>,
+    frame_name: impl Fn(usize, Size<u32>) -> String,
+) -> AppResult<()> {
+    let theme = view::theme(app.settings.values.theme_preset);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let mut ui = UserInterface::build(
+        app.view(),
+        Size::new(1320., 840.),
+        Default::default(),
+        &mut renderer,
+    );
+    for (step, (viewport, movement)) in steps.into_iter().enumerate() {
+        let scale = viewport.scale_factor();
+        let Size {
+            width: w,
+            height: h,
+        } = viewport.physical_size();
+        let size = viewport.logical_size();
+        ui = ui.relayout(size, &mut renderer);
+        let event = match movement {
+            Some(position) => iced::window::Event::Moved(position),
+            None => iced::window::Event::Resized(size),
+        };
+        let _ = ui.update(
+            &[iced::Event::Window(event)],
+            Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        let resized = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+        let label = frame_name(step, viewport.physical_size());
+        // A fresh layout can have the same clipping bug as a reused one.
+        // Check the controls themselves in the intermediate DPI frame.
+        if movement.is_some() {
+            let layers = renderer.layers();
+            match name {
+                "graph" => assert!(
+                    layers.iter().any(|layer| !layer.primitives.is_empty()
+                        && layer.bounds.width > 200.
+                        && layer.bounds.y < 80.),
+                    "{label}: toolbar pushed graph down"
+                ),
+                "chat" | "split" => {
+                    let icons = layers
+                        .iter()
+                        .filter(|layer| {
+                            let b = layer.bounds;
+                            !layer.primitives.is_empty()
+                                && b.x > 316.
+                                && b.y < 44.
+                                && b.width >= 18.
+                                && b.height >= 18.
+                        })
+                        .count();
+                    // Pin and inspector per pane plus one split toggle.
+                    assert_eq!(icons, if name == "split" { 5 } else { 3 }, "{label}");
+                }
+                _ => {}
+            }
+        }
+        let mut fresh = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+        let mut reference = UserInterface::build(app.view(), size, Default::default(), &mut fresh);
+        let expected = render_surface(&mut reference, &mut fresh, &theme, &viewport)?;
+        let difference = resized
+            .data()
+            .iter()
+            .zip(expected.data())
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        if difference > 0 {
+            snapshot(&format!("reference-{label}"), scale, expected)?;
+        }
+        snapshot(&label, scale, resized)?;
+        assert_eq!(difference, 0, "{label} at {w}x{h}, scale {scale}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resizing_keeps_canvas_and_overlays_aligned() -> AppResult<()> {
+    exercise_window(resize_sequence).await
+}
+
+#[tokio::test]
+async fn moving_between_monitors_keeps_canvas_and_overlays_aligned() -> AppResult<()> {
+    exercise_window(monitor_sequence).await
+}
+
+async fn exercise_window(check: fn(&App, &str) -> AppResult<()>) -> AppResult<()> {
+    let (engine, mut selection) = fixture().await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    app.settings.values.ui_language = UiLanguage::Ukrainian;
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(
+        Data::load(&engine, selection).await?,
+    ))));
+    check(&app, "split")?;
+    selection.split = None;
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(
+        Data::load(&engine, selection).await?,
+    ))));
+    check(&app, "chat")?;
+    let _ = app.update(Msg::Palette(palette::Input::Toggle));
+    check(&app, "palette")?;
+    let _ = app.update(Msg::Palette(palette::Input::Close));
+    let _ = app.update(Msg::Tab(Tab::Graph));
+    check(&app, "graph")?;
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    check(&app, "settings")
+}
+
+#[tokio::test]
+async fn ukrainian_screens_and_hover_repaints() -> AppResult<()> {
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    let ws = e.get_agent(A).await?.workspace_id;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    app.settings.values.ui_language = UiLanguage::Ukrainian;
+    for source in [
+        limits::Source::Codex,
+        limits::Source::Antigravity,
+        limits::Source::Claude,
+    ] {
+        let key = app.limits.request_id(source)?;
+        let _ = app.update(Msg::Limits(limits::Input::Loaded(
+            source,
+            key,
+            Ok(Arc::new(e.agent_usage(A).await?)),
+        )));
+    }
+    let hover = draw_screen(
+        &app,
+        "tooltips",
+        &[
+            (286., 244.),
+            (288., 178.),
+            (26., 76.),
+            (26., 122.),
+            (26., 166.),
+            (27., 615.),
+            (26., 656.),
+            (235., 29.),
+            (281., 31.),
+            (292., 67.),
+            (1033., 22.),
+            (567., 21.),
+            (866., 22.),
+            (966., 21.),
+            (358., 645.),
+            (1018., 646.),
+        ],
+    )?;
+    for phrase in [
+        "Чати",
+        "Вхідні",
+        "Граф",
+        "Журнали",
+        "Налаштування · Ctrl+,",
+        "Параметри чату",
+        "Параметри проєкту",
+        "Меню агента",
+        "Палітра команд",
+        "Імпортувати чати",
+        "Пошук чатів · Ctrl+F",
+        "Інспектор",
+        "Додати файли чи зображення",
+        "Надіслати",
+    ] {
+        assert!(
+            hover.iter().any(|label| label == phrase),
+            "Missing tooltip {phrase}"
+        );
+    }
+    let models = check_scales(
+        &app,
+        "model-picker",
+        &[(428., 614.), (432., 581.), (420., 649.)],
+        Some(Point::new(433., 651.)),
+    )?;
+    assert!(models.iter().any(|label| label == "Типова модель"));
+    check_scales(
+        &app,
+        "provider-picker",
+        &[(130., 97.), (152., 145.), (240., 181.)],
+        Some(Point::new(188., 66.)),
+    )?;
+    check_frame(
+        &app,
+        "scaled-tooltips",
+        &[
+            (287., 244.),
+            (288., 178.),
+            (26., 76.),
+            (235., 29.),
+            (1033., 22.),
+        ],
+        1.25,
+        None,
+    )?;
+    let anchor = Rectangle {
+        x: 273.,
+        y: 230.,
+        width: 30.,
+        height: 30.,
+    };
+    let group = ChatGroup::Project(ws);
+    let dialogs = [
+        ("chat-menu", Dialog::Organize(CHAT, anchor)),
+        ("project-menu", Dialog::GroupOptions(group.clone(), anchor)),
+        ("rename-group", Dialog::RenameGroup(group)),
+        ("new-project", Dialog::Project),
+        ("new-agent", Dialog::Agent(None)),
+        ("edit-agent", Dialog::Agent(Some(B))),
+        ("new-chat", Dialog::Chat(None)),
+        ("rename-chat", Dialog::Chat(Some(CHAT))),
+        ("delete", Dialog::Remove(Entity::Chat(CHAT))),
+        ("discard", Dialog::DiscardDraft(CHAT)),
+        (
+            "clear-all",
+            Dialog::DiscardDrafts(drafts::Scope::All, Arc::from([CHAT, PEER])),
+        ),
+        (
+            "clear-some",
+            Dialog::DiscardDrafts(drafts::Scope::Selected, Arc::from([CHAT])),
+        ),
+    ];
+    let samples = [
+        (402., 335.),
+        (577., 315.),
+        (669., 404.),
+        (718., 466.),
+        (288., 243.),
+    ];
+    for (name, dialog) in dialogs {
+        let _ = app.update(Msg::Open(dialog));
+        let menu = draw_screen(&app, name, &samples)?;
+        assert!(menu.iter().any(|line| line
+            == if matches!(name, "chat-menu" | "project-menu") {
+                "Перейменувати"
+            } else {
+                "Скасувати"
+            }));
+        if name == "project-menu" {
+            assert!(menu.iter().any(|line| line == "Закріпити проєкт"));
+        }
+        if name == "chat-menu" {
+            assert!(menu.iter().any(|line| line == "Видалити чат"));
+            let groups = check_scales(
+                &app,
+                "group-picker",
+                &[(402., 480.), (401., 523.), (404., 566.)],
+                Some(Point::new(410., 441.)),
+            )?;
+            assert!(groups.iter().any(|line| line == "+ Нова папка"));
+        }
+        check_frame(&app, &format!("scaled-{name}"), &samples[..2], 1.25, None)?;
+        let _ = app.update(Msg::Close);
+    }
+    for (name, id) in [
+        ("import-chatgpt", B),
+        ("import-claude", C),
+        ("import-agy", A),
+    ] {
+        let _ = app.update(Msg::Import(import::Input::Open(id)));
+        draw_screen(&app, name, &samples)?;
+        let _ = app.update(Msg::Import(import::Input::Close));
+    }
+    let _ = app.update(Msg::ShowAgent(
+        B,
+        Rectangle {
+            x: 1018.,
+            y: 8.,
+            ..anchor
+        },
+    ));
+    let agent = draw_screen(
+        &app,
+        "agent-menu",
+        &[
+            (875., 65.),
+            (885., 105.),
+            (894., 138.),
+            (910., 180.),
+            (1033., 22.),
+        ],
+    )?;
+    let _ = app.update(Msg::Close);
+    for item in ["Оновити моделі", "Перевірити", "Увійти", "Вийти"]
+    {
+        assert!(agent.iter().any(|line| line == item));
+    }
+    let _ = app.update(Msg::Palette(palette::Input::Toggle));
+    draw_screen(&app, "palette", &samples)?;
+    let _ = app.update(Msg::Palette(palette::Input::Close));
+    let _ = app.update(Msg::Limits(limits::Input::Open(limits::Source::Codex)));
+    let usage = draw_screen(
+        &app,
+        "limits",
+        &[(130., 360.), (160., 460.), (270., 560.), (103., 657.)],
+    )?;
+    for item in [
+        "Тижневий ліміт",
+        "5 год",
+        "Оновлення через 1 год 24 хв",
+        "Оновлення через 3 дн. 4 год",
+    ] {
+        assert!(usage.iter().any(|line| line == item));
+    }
+    let _ = app.update(Msg::Limits(limits::Input::Close));
+    for (name, page) in [
+        ("artifacts", view::InspectorTab::Artifacts),
+        ("lineage", view::InspectorTab::Lineage),
+    ] {
+        let _ = app.update(Msg::Inspect(CHAT, page));
+        draw_screen(&app, name, &[(1033., 22.), (895., 70.), (940., 251.)])?;
+    }
+    app.inspector = None;
+    let _ = app.update(Msg::Artifact(artifact::Input::Open(
+        artifact::Source::Code {
+            label: "Code".into(),
+            body: "let x = 1;".into(),
+        },
+    )));
+    draw_screen(&app, "code", &samples)?;
+    let _ = app.update(Msg::Close);
+    let id = app.feed.data.history[&CHAT][0].id;
+    let preview = AttachmentPreview {
+        name: "old.png".into(),
+        size: 8,
+        thumbnail: Some(vec![255; (4 * PREVIEW_SIDE * PREVIEW_SIDE) as usize].into()),
+    };
+    app.feed
+        .data
+        .attachments
+        .insert(id, vec![(&preview).into()]);
+    let _ = app.update(Msg::Viewer(viewer::Input::Open(viewer::Target::Sent(
+        id, 0,
+    ))));
+    if let Some(v) = app.viewer.as_mut() {
+        v.display = viewer::Display::Preview("Preview only · original was not saved");
+    }
+    draw_screen(&app, "viewer", &[(1030., 25.), (480., 316.)])?;
+    let _ = app.update(Msg::Viewer(viewer::Input::Close));
+    let _ = app.update(Msg::Artifact(artifact::Input::Open(
+        artifact::Source::File {
+            message: id,
+            ordinal: 0,
+            name: "example.docx".into(),
+        },
+    )));
+    if let Some(p) = app.artifact.as_mut() {
+        p.content = artifact::Content::Text("Приклад документа".into());
+    }
+    draw_screen(&app, "document", &samples)?;
+    let _ = app.update(Msg::Close);
+    s.split = Some(PEER);
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    draw_screen(&app, "split", &samples)?;
+    app.feed.data.graph.pending_approvals.push(approval());
+    for (tab, name) in [
+        (Tab::Inbox, "inbox"),
+        (Tab::Graph, "graph"),
+        (Tab::Logs, "logs"),
+    ] {
+        let _ = app.update(Msg::Tab(tab));
+        if tab == Tab::Graph {
+            check_frame(&app, "scaled-graph", &samples, 1.25, None)?;
+        }
+        draw_screen(
+            &app,
+            name,
+            &[(335., 113.), (420., 113.), (865., 215.), (66., 33.)],
+        )?;
+    }
+    let _ = app.update(Msg::Tab(Tab::Chats));
+    let _ = app.update(Msg::Paste(CHAT, "Текст чернетки".into()));
+    let _ = app.update(Msg::ChatFilter(ChatFilter::Drafts));
+    let _ = app.update(Msg::CheckDraft(CHAT, true));
+    let drafts = draw_screen(&app, "draft-list", &[(151., 146.), (239., 147.)])?;
+    assert!(drafts.iter().any(|line| line == "Очистити всі"));
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    use settings::Section::*;
+    for (section, name) in [
+        (General, "general"),
+        (Appearance, "appearance"),
+        (Accounts, "accounts"),
+        (Routing, "routing"),
+        (Agents, "agents"),
+        (Storage, "storage"),
+    ] {
+        let _ = app.update(Msg::Settings(settings::Input::Section(section)));
+        let screen = draw_screen(
+            &app,
+            name,
+            &[
+                (120., 90.),
+                (426., 183.),
+                (501., 236.),
+                (766., 168.),
+                (926., 202.),
+            ],
+        )?;
+        assert!(screen.iter().any(|label| label == "Налаштування"));
+        if section == Appearance {
+            assert!(screen.iter().any(|label| label == "Графіт і м’ята"));
+        }
+    }
+    Ok(())
+}

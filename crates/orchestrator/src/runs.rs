@@ -22,6 +22,7 @@ pub(super) struct UserInput {
 }
 
 struct Job {
+    input_id: MessageId,
     run_id: RunId,
     agent: AgentConfig,
     chat: ChatThread,
@@ -183,6 +184,7 @@ impl MeshOrchestrator {
         );
         state.workers += 1;
         let job = Job {
+            input_id: input.id,
             run_id,
             agent,
             chat,
@@ -296,7 +298,14 @@ impl MeshOrchestrator {
             let imported = self.repo.imported_message_count(job.chat.id).await?;
             if stateless || imported > 0 || channel == core_domain::AuthChannel::Subscription {
                 let messages = self.repo.list_messages(job.chat.id).await?;
-                request.history = history(messages, imported);
+                let documents = if stateless {
+                    self.repo
+                        .recent_documents(job.chat.id, job.input_id)
+                        .await?
+                } else {
+                    Vec::new()
+                };
+                request.history = history(messages, imported, job.input_id, documents);
             }
         }
         let rules = self.load_settings().await?.global_instructions;
@@ -406,7 +415,27 @@ fn safe_failure(error: &AppError) -> &'static str {
 
 // Imported branches can start or end mid-turn. Preserve their visible roles.
 // In subsequent local runs only completed turns are eligible for replay.
-fn history(messages: Vec<ChatMessage>, imported: usize) -> Vec<(String, String)> {
+const HISTORY_BYTES: usize = 256 * 1024;
+
+fn history(
+    mut messages: Vec<ChatMessage>,
+    imported: usize,
+    current: MessageId,
+    documents: Vec<(MessageId, String, String)>,
+) -> Vec<(String, String)> {
+    use std::collections::HashMap;
+    let mut excerpts: HashMap<MessageId, Vec<_>> = HashMap::new();
+    for (id, name, text) in documents {
+        excerpts.entry(id).or_default().push((name, text));
+    }
+    messages.retain(|m| m.id != current);
+    for message in messages.iter_mut().filter(|m| m.role == MessageRole::User) {
+        if let Some(files) = excerpts.remove(&message.id) {
+            for (name, text) in files {
+                ChatRequest::append_document(&mut message.content, &name, &text);
+            }
+        }
+    }
     const IMPORT_BUDGET: usize = 128 * 1024;
     let mut turns = Vec::new();
     let mut pending = None;
@@ -452,5 +481,53 @@ fn history(messages: Vec<ChatMessage>, imported: usize) -> Vec<(String, String)>
             _ => {}
         }
     }
-    turns
+    let mut remaining = HISTORY_BYTES;
+    let mut keep = turns.len();
+    for (question, answer) in turns.iter_mut().rev() {
+        let bytes = question.len().saturating_add(answer.len());
+        if bytes > remaining {
+            if remaining == HISTORY_BYTES {
+                // Keep both sides of an oversized newest turn at valid UTF-8 boundaries.
+                let q_limit = question
+                    .len()
+                    .min(remaining - answer.len().min(remaining / 2));
+                let a_limit = remaining - q_limit;
+                question.drain(..question.ceil_char_boundary(question.len() - q_limit));
+                answer.drain(..answer.ceil_char_boundary(answer.len().saturating_sub(a_limit)));
+                keep -= 1;
+            }
+            break;
+        }
+        remaining -= bytes;
+        keep -= 1;
+    }
+    turns.split_off(keep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_excludes_the_current_id_even_when_it_is_not_last() {
+        let message = |id, role, content: &str| ChatMessage {
+            id: MessageId(Uuid::from_u128(id)),
+            chat_id: ChatId(Uuid::nil()),
+            role,
+            content: content.into(),
+            model_used: None,
+            origin: MessageOrigin::Direct,
+            created_at: 1,
+        };
+        let messages = vec![
+            message(1, MessageRole::User, "previous"),
+            message(2, MessageRole::User, "current"),
+            message(3, MessageRole::Assistant, "reply"),
+        ];
+        let current = messages[1].id;
+        assert_eq!(
+            history(messages, 0, current, Vec::new()),
+            vec![("previous".into(), "reply".into())]
+        );
+    }
 }

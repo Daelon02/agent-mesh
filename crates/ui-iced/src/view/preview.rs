@@ -21,6 +21,7 @@ pub(super) fn overlay<'a>(
     let code = matches!(p.source, Source::Code { .. });
     let name = p.source.filename();
     let kind = match &p.source {
+        Source::Code { label, .. } if label == "Code" => lang.tr("Code").to_owned(),
         Source::Code { label, .. } => {
             localized!(lang, "Code  ·  {}", "Код  ·  {}", short(label, 34))
         }
@@ -48,7 +49,7 @@ pub(super) fn overlay<'a>(
             bar = bar
                 .push(horizontal_space())
                 .push(soft(lang.tr("Copy name"), Msg::CopyCode(Arc::from(name))));
-            container(note(lang.tr(reason)))
+            container(note(lang.notice(reason)))
                 .padding(28)
                 .center(Fill)
                 .into()

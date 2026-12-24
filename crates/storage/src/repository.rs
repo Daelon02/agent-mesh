@@ -131,6 +131,11 @@ pub trait MeshRepository: Send + Sync {
         files: Option<&[Attachment]>,
     ) -> AppResult<()>;
     async fn attachment_text(&self, message: MessageId, ordinal: u32) -> AppResult<Option<String>>;
+    async fn recent_documents(
+        &self,
+        chat: ChatId,
+        exclude: MessageId,
+    ) -> AppResult<Vec<(MessageId, String, String)>>;
     async fn attachment_bytes(
         &self,
         message: MessageId,

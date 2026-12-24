@@ -1,3 +1,4 @@
+mod screens;
 use super::*;
 use graph::{Board, Camera, Graph};
 use iced::Vector;

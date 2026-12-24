@@ -687,6 +687,34 @@ impl MeshRepository for SqliteRepository {
         .map_err(db)
     }
 
+    async fn recent_documents(
+        &self,
+        chat: ChatId,
+        exclude: MessageId,
+    ) -> AppResult<Vec<(MessageId, String, String)>> {
+        use sqlx::Row;
+        // Fetch only text, without loading originals or thumbnails into memory.
+        sqlx::query(
+            "SELECT m.id, a.name, substr(f.extracted_text, 1, 4096) AS excerpt
+            FROM messages m JOIN message_attachments a ON m.id=a.message_id
+            JOIN attachment_files f ON f.message_id=a.message_id AND f.ordinal=a.ordinal
+            WHERE m.chat_id=? AND m.id<>? AND f.extracted_text IS NOT NULL
+            ORDER BY m.created_at DESC, m.id DESC, a.ordinal LIMIT 16",
+        )
+        .bind(chat.to_string())
+        .bind(exclude.to_string())
+        .try_map(|row| {
+            Ok((
+                MessageId(codec::id(&row, "id")?),
+                row.try_get("name")?,
+                row.try_get("excerpt")?,
+            ))
+        })
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+
     async fn attachment_text(&self, message: MessageId, ordinal: u32) -> AppResult<Option<String>> {
         sqlx::query_scalar(
             "SELECT extracted_text FROM attachment_files

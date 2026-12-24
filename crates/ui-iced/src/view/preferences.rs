@@ -200,7 +200,7 @@ impl App {
         let lang = self.language();
         let active = self.settings.values.theme_preset;
         let size = self.settings.values.ui_font_scale;
-        let preset = |p, label| preset_button(p, label, active == p);
+        let preset = |p, label| preset_button(p, lang.tr(label), active == p);
         let scale = |value, label| choice(size == value, label, Input::Scale(value));
         column![
             card(

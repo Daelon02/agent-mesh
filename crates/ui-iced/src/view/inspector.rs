@@ -76,9 +76,12 @@ fn lineage(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
             list = list.push(
                 container(
                     column![
-                        row![inbox::dot(ACCENT), title(short(d.name(agent), 24), 15)]
-                            .align_y(Center)
-                            .spacing(8),
+                        row![
+                            inbox::dot(ACCENT),
+                            title(short(d.name(lang, agent), 24), 15)
+                        ]
+                        .align_y(Center)
+                        .spacing(8),
                         text(lang.tr("Current agent")).color(MUTED).size(12)
                     ]
                     .spacing(5),
@@ -119,7 +122,7 @@ fn lineage(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
             let jump = target.map_or(Msg::ChooseAgent(other), |c| Msg::ChooseChat(c.id));
             let line = row![
                 text(if incoming { "←" } else { "→" }).color(color).size(17),
-                text(short(d.name(other), 16)).size(14).width(Fill),
+                text(short(d.name(lang, other), 16)).size(14).width(Fill),
                 badge(label, color)
             ]
             .align_y(Center)
@@ -164,8 +167,8 @@ fn lineage(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
             let id = p.source_message_id;
             let mut card = column![text(format!(
                 "{} → {}",
-                short(d.name(p.source_agent_id), 13),
-                short(d.name(p.target_agent_id), 13)
+                short(d.name(lang, p.source_agent_id), 13),
+                short(d.name(lang, p.target_agent_id), 13)
             ))
             .color(AMBER)
             .size(14)]
@@ -248,7 +251,16 @@ fn artifacts(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or_default();
             let line = row![
-                text(short(label, 25)).size(14).width(Fill),
+                text(short(
+                    if label == "Code" {
+                        lang.tr("Code")
+                    } else {
+                        label
+                    },
+                    25
+                ))
+                .size(14)
+                .width(Fill),
                 icon(Icon::Right, MUTED)
             ]
             .align_y(Center);
@@ -357,7 +369,7 @@ pub(super) fn mention_menu(
                     lang,
                     "Handoff → {}",
                     "Передати → {}",
-                    short(d.name(target), 20)
+                    short(d.name(lang, target), 20)
                 ))
                 .size(13)
                 .color(ACCENT),

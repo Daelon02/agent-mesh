@@ -29,7 +29,7 @@ fn chat_title(lang: UiLanguage, d: &Data, id: ChatId, compact: bool) -> String {
     };
     format!(
         "{}  /  {}",
-        short(d.name(chat.agent_id), if compact { 16 } else { 28 }),
+        short(d.name(lang, chat.agent_id), if compact { 16 } else { 28 }),
         short(&chat.title, if compact { 26 } else { 60 })
     )
 }
@@ -105,8 +105,8 @@ impl App {
                 let limit = if compact { 14 } else { 38 };
                 let names = format!(
                     "{} → {}",
-                    short(d.name(p.source_agent_id), limit),
-                    short(d.name(p.target_agent_id), limit)
+                    short(d.name(lang, p.source_agent_id), limit),
+                    short(d.name(lang, p.target_agent_id), limit)
                 );
                 let mut body = column![
                     text(lang.tr("Pending Approval")).size(12).color(AMBER),

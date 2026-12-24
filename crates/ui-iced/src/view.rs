@@ -6,12 +6,16 @@ mod inbox;
 mod inspector;
 pub(crate) mod limits;
 pub(crate) mod markdown;
+mod math;
 mod preview;
+mod selectable;
+mod syntax;
 pub(crate) use inspector::InspectorTab;
 mod model;
 mod preferences;
 mod rail;
 mod shell;
+mod surface;
 use iced::{
     color,
     widget::{
@@ -23,7 +27,8 @@ use iced::{
 };
 use rail::{icon, icon_button, Icon};
 use std::fmt::Display;
-type Ui<'a> = Element<'a, Msg>;
+use surface::surface_canvas;
+pub(crate) type Ui<'a> = Element<'a, Msg>;
 pub const ACCENT: Color = color!(0x5eead4);
 pub const MUTED: Color = color!(0x8e93a0);
 pub const TEXT: Color = color!(0xeceef2);
@@ -209,16 +214,10 @@ fn image_viewer(lang: UiLanguage, viewer: &viewer::Viewer) -> Ui<'_> {
         .into()
 }
 
-fn message_body(lang: UiLanguage, content: &str, user: bool, split: bool) -> Ui<'_> {
+fn message_body(body: Ui<'static>, user: bool, split: bool) -> Ui<'static> {
     use iced::Length::FillPortion;
-    let body = text(content)
-        .size(15)
-        .line_height(iced::widget::text::LineHeight::Relative(1.55))
-        .color(TEXT)
-        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        .shaping(iced::widget::text::Shaping::Advanced);
     if !user {
-        return markdown::render(lang, content);
+        return body;
     }
     let bubble = container(body)
         .padding([10, 16])
@@ -454,42 +453,89 @@ fn pick<T: Clone + Eq + 'static>(
 }
 
 // Vector mark shared by the navigation bar and the empty workspace.
-struct Mark;
-impl canvas::Program<Msg> for Mark {
-    type State = ();
+// Live Tiny Skia paths report their centreline as damage, omitting the
+// antialiased stroke. Cache complete icons instead of redrawing individual
+// strokes on every hover. A widget can be reused for another icon or theme.
+#[derive(Default)]
+struct IconCache {
+    key: std::cell::Cell<Option<IconKey>>,
+    geometry: canvas::Cache,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct IconKey {
+    glyph: Option<Icon>,
+    color: Color,
+    bounds: iced::Rectangle,
+}
+
+impl IconCache {
     fn draw(
         &self,
-        _: &(),
+        renderer: &iced::Renderer,
+        bounds: iced::Rectangle,
+        icon: Option<Icon>,
+        color: Color,
+        draw: impl FnOnce(&mut canvas::Frame),
+    ) -> Vec<canvas::Geometry> {
+        let key = IconKey {
+            glyph: icon,
+            color,
+            bounds,
+        };
+        if self.key.replace(Some(key)) != Some(key) {
+            self.geometry.clear();
+        }
+        // Paths are in window coordinates. Restrict the cached damage
+        // rectangle to the icon, even when it's at the bottom of the window.
+        let size = Size::new(bounds.x + bounds.width, bounds.y + bounds.height);
+        let mut geometry = self.geometry.draw(renderer, size, |frame| {
+            frame.translate(bounds.position() - Point::ORIGIN);
+            draw(frame);
+        });
+        if let iced_tiny_skia::Geometry::Cache(cache) = &mut geometry {
+            cache.clip_bounds = bounds;
+        }
+        vec![geometry]
+    }
+}
+
+struct Mark;
+impl canvas::Program<Msg> for Mark {
+    type State = IconCache;
+    fn draw(
+        &self,
+        state: &IconCache,
         renderer: &iced::Renderer,
         theme: &Theme,
         b: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut f = canvas::Frame::new(renderer, Size::new(b.width + b.x, b.height + b.y));
-        f.scale(b.width / 40.);
-        let points = [
-            Point::new(7., 22.),
-            Point::new(20., 7.),
-            Point::new(33., 21.),
-            Point::new(21., 33.),
-        ];
-        for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (1, 3)] {
-            f.stroke(
-                &canvas::Path::line(points[a], points[b]),
-                canvas::Stroke::default()
-                    .with_color(theme.palette().primary)
-                    .with_width(2.5),
-            );
-        }
-        for p in points {
-            f.fill(&canvas::Path::circle(p, 5.), theme.palette().primary);
-            f.fill(&canvas::Path::circle(p, 2.), BG);
-        }
-        vec![f.into_geometry()]
+        state.draw(renderer, b, None, theme.palette().primary, |f| {
+            f.scale(b.width / 40.);
+            let points = [
+                Point::new(7., 22.),
+                Point::new(20., 7.),
+                Point::new(33., 21.),
+                Point::new(21., 33.),
+            ];
+            for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (1, 3)] {
+                f.stroke(
+                    &canvas::Path::line(points[a], points[b]),
+                    canvas::Stroke::default()
+                        .with_color(theme.palette().primary)
+                        .with_width(2.5),
+                );
+            }
+            for p in points {
+                f.fill(&canvas::Path::circle(p, 5.), theme.palette().primary);
+                f.fill(&canvas::Path::circle(p, 2.), BG);
+            }
+        })
     }
 }
 fn mark(size: u16) -> Ui<'static> {
-    canvas(Mark).width(size).height(size).into()
+    surface_canvas(Mark, size)
 }
 fn empty(heading: &str, description: &str, button: Ui<'static>) -> Ui<'static> {
     container(
@@ -619,7 +665,7 @@ impl App {
         let lang = self.language();
         use import::{Input::*, Phase, PAGE};
         use storage::history::Source;
-        let agent = self.feed.data.name(p.agent);
+        let agent = self.feed.data.name(lang, p.agent);
         let mut body = column![
             row![
                 title(localized!(lang, "Import {} chats", "Імпорт чатів із {}", p.source.label()), 22),
@@ -872,7 +918,7 @@ impl App {
             container(note(short(
                 &format!(
                     "{} · {}",
-                    d.name(chat.agent_id),
+                    d.name(lang, chat.agent_id),
                     pref.model
                         .as_ref()
                         .map_or(lang.tr("Default model"), |m| &m.0)
@@ -987,7 +1033,7 @@ impl App {
                     chats = chats.push(
                         row![
                             text(short(&chat.title, 32)).size(14).width(Fill),
-                            text(short(self.feed.data.name(chat.agent_id), 18))
+                            text(short(self.feed.data.name(lang, chat.agent_id), 18))
                                 .size(13)
                                 .color(MUTED),
                         ]
@@ -1012,7 +1058,7 @@ impl App {
                     .iter()
                     .find(|w| w.id == id)
                     .map_or(lang.tr("project"), |w| w.name.as_str()),
-                Entity::Agent(id) => d.name(id),
+                Entity::Agent(id) => d.name(lang, id),
                 Entity::Chat(id) => d.chat(id).map_or(lang.tr("chat"), |c| c.title.as_str()),
                 Entity::Edge(_) => lang.tr("connection"),
             };
@@ -1241,8 +1287,7 @@ impl App {
                     }
                     if !m.content.is_empty() {
                         body = body.push(message_body(
-                            lang,
-                            self.feed.displayed(m),
+                            self.feed.body(lang, m),
                             user,
                             d.selection.split.is_some(),
                         ));
@@ -1265,7 +1310,7 @@ impl App {
                             split: None,
                         };
                         badges = badges.push(message_action(
-                            format!("{prefix} {}", short(d.name(who), 22)),
+                            format!("{prefix} {}", short(d.name(lang, who), 22)),
                             Msg::Select(selection),
                         ));
                     }
@@ -1280,7 +1325,7 @@ impl App {
                                         lang,
                                         "Forward → {}",
                                         "Передати → {}",
-                                        short(d.name(e.target_agent_id), 16)
+                                        short(d.name(lang, e.target_agent_id), 16)
                                     ),
                                     Msg::Run(Action::Forward(
                                         m.id,
@@ -1332,12 +1377,7 @@ impl App {
             for draft in self.feed.drafts.values().filter(|d| d.chat == id) {
                 let mut reply = column![].width(Fill).spacing(14);
                 if !draft.visible().is_empty() {
-                    reply = reply.push(message_body(
-                        lang,
-                        draft.visible(),
-                        false,
-                        d.selection.split.is_some(),
-                    ));
+                    reply = reply.push(draft.body(lang));
                 }
                 reply = reply.push(text(activity(lang, draft)).size(14).color(MUTED));
                 feed = feed.push(reply);
@@ -1437,6 +1477,14 @@ impl App {
                     )
                     .push(iced::widget::Space::with_width(4));
             }
+            let send = rail::tip(
+                send.into(),
+                if d.active(id) {
+                    lang.tr("Stop")
+                } else {
+                    lang.tr("Send")
+                },
+            );
             let controls = column![composer, buttons.push(send)].spacing(10);
             let drop_here = self.attachments.dragging && self.attachment_target() == Some(id);
             let mut strip = column![].spacing(4);
@@ -1540,8 +1588,8 @@ impl App {
                 Msg::Scope(GraphScope::AllProjects),
                 g.scope == GraphScope::AllProjects,
             ))
-            .push(horizontal_space())
-            .push(note(lang.tr("Drag to pan  ·  Scroll to zoom")))
+            // Let the hint wrap before the action loses its label during a DPI change.
+            .push(container(note(lang.tr("Drag to pan  ·  Scroll to zoom"))).align_right(Fill))
             .push(soft(lang.tr("Fit"), Msg::Camera(None)));
         let projects: HashMap<_, _> = d
             .graph
@@ -1638,8 +1686,8 @@ impl App {
             let (label, c) = graph::label(lang, edge.mode);
             let name = format!(
                 "{} → {}",
-                short(d.name(edge.source_agent_id), 13),
-                short(d.name(edge.target_agent_id), 13)
+                short(d.name(lang, edge.source_agent_id), 13),
+                short(d.name(lang, edge.target_agent_id), 13)
             );
             side = side.push(
                 button(column![text(name).size(14), text(label).size(12).color(c)].spacing(4))
@@ -1680,12 +1728,7 @@ impl App {
                 soft(lang.tr("Open Chats"), Msg::Tab(Tab::Chats)),
             )
         } else {
-            // The upper stack layer clips canvas primitives and labels during pan.
-            stack![
-                iced::widget::Space::new(Fill, Fill),
-                canvas(board).width(Fill).height(Fill)
-            ]
-            .into()
+            surface_canvas(board, Fill)
         };
         column![
             container(toolbar).padding([12, 18]),
