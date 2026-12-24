@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
 mod attachments;
+mod composer;
 mod data;
 mod graph;
 mod import;
@@ -45,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 enum Tab {
     #[default]
     Chats,
+    Inbox,
     Graph,
     Logs,
 }
@@ -78,9 +80,14 @@ enum Msg {
     SetModel(ChatId, Option<ModelId>),
     ModelSaved(ChatId, Result<(), String>),
     Split(Option<ChatId>),
-    Input(ChatId, String),
+    Edit(ChatId, iced::widget::text_editor::Action),
+    ReadPaste(ChatId),
     Paste(ChatId, String),
-    PasteFallback(ChatId, String, String),
+    AgentOptions(AgentId, iced::widget::container::Id),
+    ShowAgent(AgentId, iced::Rectangle),
+    ToggleSteps(MessageId),
+    CopyCode(Arc<str>),
+    FindChats,
     Attach(attachments::Input),
     Viewer(viewer::Input),
     Limits(limits::Input),
@@ -135,7 +142,7 @@ struct App {
     selection: Selection,
     loading: bool,
     dirty: bool,
-    inputs: HashMap<ChatId, String>,
+    agent_menu: Option<(AgentId, iced::Rectangle)>,
     attachments: attachments::Attachments,
     viewer: Option<viewer::Viewer>,
     limits: limits::Limits,
@@ -174,7 +181,7 @@ impl App {
             selection: Selection::default(),
             loading: false,
             dirty: false,
-            inputs: HashMap::new(),
+            agent_menu: None,
             attachments: Default::default(),
             viewer: None,
             limits: Default::default(),
@@ -216,10 +223,11 @@ impl App {
                 Some((Msg::Event(event), rx))
             }),
         );
-        let events = if matches!(
-            self.form.as_ref().map(|f| &f.dialog),
-            Some(Dialog::Organize(..) | Dialog::GroupOptions(..))
-        ) {
+        let events = if self.agent_menu.is_some()
+            || matches!(
+                self.form.as_ref().map(|f| &f.dialog),
+                Some(Dialog::Organize(..) | Dialog::GroupOptions(..))
+            ) {
             Subscription::batch([
                 events,
                 iced::event::listen_with(|event, _, _| match event {
@@ -240,8 +248,13 @@ impl App {
             Subscription::batch([events, view::limits::subscription()])
         } else if self.viewer.is_some() {
             Subscription::batch([events, viewer::subscription()])
-        } else if self.tab == Tab::Chats && self.form.is_none() && self.picker.is_none() {
-            Subscription::batch([events, iced::event::listen_with(attachments::event)])
+        } else if self.form.is_none() && self.picker.is_none() && self.agent_menu.is_none() {
+            let keys = composer::shortcuts();
+            if self.tab == Tab::Chats {
+                Subscription::batch([events, iced::event::listen_with(attachments::event), keys])
+            } else {
+                Subscription::batch([events, keys])
+            }
         } else {
             events
         };
@@ -329,6 +342,12 @@ impl App {
         self.reload()
     }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if matches!(
+            msg,
+            Msg::Run(_) | Msg::Open(_) | Msg::Close | Msg::Tab(_) | Msg::CancelLogin(_)
+        ) {
+            self.agent_menu = None;
+        }
         match msg {
             Msg::Ready(Ok(e)) => {
                 self.engine = Some(e);
@@ -350,6 +369,8 @@ impl App {
                 }
                 match result {
                     Ok(data) => {
+                        self.agent_menu =
+                            self.agent_menu.filter(|(id, _)| data.agent(*id).is_some());
                         self.attachments
                             .drafts
                             .retain(|id, _| data.chat(*id).is_some());
@@ -464,8 +485,10 @@ impl App {
                     Ok(Effect::Notice(n)) => self.notice = Some((n, false)),
                     Ok(Effect::Sent(id, old)) => {
                         self.attachments.drafts.remove(&id);
-                        if self.inputs.get(&id) == Some(&old) {
-                            self.inputs.remove(&id);
+                        if let Some(editor) = self.feed.editors.get_mut(&id) {
+                            if composer::prompt(editor) == old {
+                                *editor = Default::default();
+                            }
                         }
                     }
                     Ok(Effect::EdgeSaved) => self.graph.editor = graph::Editor::default(),
@@ -501,7 +524,25 @@ impl App {
                     return self.select(s);
                 }
             }
+            Msg::FindChats => {
+                self.tab = Tab::Chats;
+                self.nav.search.get_or_insert_with(String::new);
+                return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
+                    composer::SEARCH,
+                ));
+            }
             Msg::SearchChats(q) => self.nav.search = q,
+            Msg::AgentOptions(id, anchor) => {
+                return iced::widget::container::visible_bounds(anchor)
+                    .map(move |b| b.map_or(Msg::Close, |bounds| Msg::ShowAgent(id, bounds)));
+            }
+            Msg::ShowAgent(id, bounds) => self.agent_menu = Some((id, bounds)),
+            Msg::ToggleSteps(id) => {
+                if let Some(done) = self.feed.completed.get_mut(&id) {
+                    done.expanded = !done.expanded;
+                }
+            }
+            Msg::CopyCode(code) => return iced::clipboard::write(code.to_string()),
             Msg::Options(id, anchor) => {
                 return iced::widget::container::visible_bounds(anchor).map(move |bounds| {
                     bounds.map_or(Msg::Close, |b| Msg::Open(Dialog::Organize(id, b)))
@@ -539,7 +580,10 @@ impl App {
             Msg::Expand(key, opened) => {
                 self.nav.expanded.insert(key, opened);
             }
-            Msg::Manage => self.nav.manage = !self.nav.manage,
+            Msg::Manage => {
+                self.nav.manage = self.tab != Tab::Chats || !self.nav.manage;
+                self.tab = Tab::Chats;
+            }
             Msg::ChooseGroup(group) => {
                 if let Some(form) = self.form.as_mut() {
                     let new_folder = matches!(&group,ChatGroup::Folder(name) if name.is_empty());
@@ -590,39 +634,34 @@ impl App {
             Msg::Earlier(id) => {
                 *self.history_pages.entry(id).or_insert(1) += 1;
             }
-            Msg::Input(id, s) => {
-                self.inputs.insert(id, s);
+            Msg::Edit(id, action) => {
+                if let Some(editor) = self.feed.editors.get_mut(&id) {
+                    editor.perform(action);
+                }
+            }
+            Msg::ReadPaste(id) => {
+                return iced::clipboard::read().map(move |s| Msg::Paste(id, s.unwrap_or_default()))
             }
             Msg::Paste(id, s) => {
-                // A normal text paste has already been applied by TextInput.
-                // An image/file paste has no text and must not erase a selection.
-                let old = self.inputs.get(&id).map_or("", String::as_str);
-                if s != old && s.len() >= old.len() {
-                    self.inputs.insert(id, s);
-                    return Task::none();
+                if s.is_empty() {
+                    return self.attach(attachments::Input::Begin(
+                        Some(id),
+                        attachments::Source::Clipboard,
+                    ));
                 }
-                let old = old.to_owned();
-                return self.attach(attachments::Input::Begin(
-                    Some(id),
-                    attachments::Source::Clipboard,
-                )).map(move |msg| {
-                    // The editor may also have replaced a selection with shorter text.
-                    if s != old && matches!(&msg, Msg::Attach(attachments::Input::Loaded(_, Ok(files))) if files.is_empty()) {
-                        Msg::PasteFallback(id,old.to_owned(),s.to_owned())
-                    } else {msg}
-                });
-            }
-            Msg::PasteFallback(id, old, text) => {
-                if self.inputs.get(&id) == Some(&old) {
-                    self.inputs.insert(id, text);
-                }
-                return self.attach(attachments::Input::Loaded(id, Ok(Vec::new())));
+                use iced::widget::text_editor::{Action, Edit};
+                return self.update(Msg::Edit(id, Action::Edit(Edit::Paste(Arc::new(s)))));
             }
             Msg::Limits(input) => return self.limits_update(input),
             Msg::Viewer(input) => return self.viewer_update(input),
             Msg::Attach(input) => return self.attach(input),
             Msg::Send(id) => {
-                let prompt = self.inputs.get(&id).map_or("", String::as_str);
+                let prompt = self
+                    .feed
+                    .editors
+                    .get(&id)
+                    .map(composer::prompt)
+                    .unwrap_or_default();
                 let draft = self.attachments.drafts.get(&id);
                 let files = draft.map_or(&[][..], |d| d.files.as_slice());
                 if (!prompt.trim().is_empty() || !files.is_empty())
@@ -631,7 +670,7 @@ impl App {
                     && !self.feed.data.active(id)
                     && self.sending.insert(id)
                 {
-                    return self.run(Action::Send(id, prompt.to_owned(), files.to_vec()), false);
+                    return self.run(Action::Send(id, prompt, files.to_vec()), false);
                 }
             }
             Msg::Copy(m) => return iced::clipboard::write(m.content.to_owned()),

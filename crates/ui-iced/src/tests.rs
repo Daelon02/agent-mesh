@@ -494,6 +494,10 @@ async fn startup_uses_the_supplied_directory_and_reopens_database() -> AppResult
 }
 
 fn render(app: &App, w: u32, h: u32) -> AppResult<()> {
+    capture(app, w, h, "")
+}
+
+fn capture(app: &App, w: u32, h: u32, name: &str) -> AppResult<()> {
     use iced_widget::graphics::Viewport;
     let size = Size::new(w as f32, h as f32);
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
@@ -520,6 +524,13 @@ fn render(app: &App, w: u32, h: u32) -> AppResult<()> {
         &[],
     );
     // The software compositor uses BGRA. Ensure content is visible below the header.
+    if let Some(dir) = std::env::var_os("MESH_UI_SNAPSHOTS").filter(|_| !name.is_empty()) {
+        for px in pix.data_mut().as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        pix.save_png(PathBuf::from(dir).join(format!("{name}.png")))
+            .map_err(|err| AppError::Validation(err.to_string()))?;
+    }
     let body = pix.pixels().iter().skip(65 * w as usize);
     assert!(body.filter(|p| p.green() > 100).count() > 500);
     Ok(())
@@ -722,12 +733,12 @@ async fn chat_directory_switches_owner_and_model_across_projects() -> AppResult<
     assert_eq!(group.rows.len(), 2);
     assert_eq!(data.model(PEER), Some(&ModelId("GPT-5".into())));
     let _ = app.update(Msg::Loaded(Ok(Arc::new(data))));
-    let _ = app.update(Msg::Input(PEER, "Can we try another headline?".into()));
+    let _ = app.update(Msg::Paste(PEER, "Can we try another headline?".into()));
     render(&app, 1220, 760)?;
     let _ = app.update(Msg::Open(Dialog::Organize(
         PEER,
         iced::Rectangle {
-            x: 249.,
+            x: 273.,
             y: 234.,
             width: 30.,
             height: 30.,
@@ -871,26 +882,27 @@ async fn mouse_drags_pins_and_groups_without_opening_the_chat() -> AppResult<()>
     app.engine = Some(e.clone());
     let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
     // Logical coordinates in the 1060 x 690 minimum-size layout.
-    let top = Point::new(95., 249.);
-    let second = Point::new(95., 284.);
+    capture(&app, 1060, 690, "pins")?;
+    let top = Point::new(118., 143.);
+    let second = Point::new(118., 177.);
     assert!(matches!(
-        gesture(&app, top, Point::new(97., 250.)).as_slice(),
+        gesture(&app, top, Point::new(120., 144.)).as_slice(),
         [Msg::ChooseChat(PEER)]
     ));
     assert!(matches!(
-        gesture(&app, top, Point::new(95., 294.)).as_slice(),
+        gesture(&app, top, Point::new(118., 185.)).as_slice(),
         [Msg::DropChat(PEER, ChatChange::PinAfter(CHAT))]
     ));
     assert!(matches!(
-        gesture(&app, second, Point::new(95., 241.)).as_slice(),
+        gesture(&app, second, Point::new(118., 135.)).as_slice(),
         [Msg::DropChat(CHAT, ChatChange::PinBefore(PEER))]
     ));
-    assert!(gesture(&app, top, Point::new(540., 249.)).is_empty());
-    let drop = gesture(&app, Point::new(95., 398.), Point::new(95., 466.));
+    assert!(gesture(&app, top, Point::new(540., 143.)).is_empty());
+    let drop = gesture(&app, Point::new(118., 290.), Point::new(118., 359.));
     assert!(
         matches!(drop.as_slice(), [Msg::DropChat(PEER,ChatChange::Group(ChatGroup::Project(ws)))] if *ws==empty)
     );
-    let button = Point::new(264., 249.);
+    let button = Point::new(288., 143.);
     let menu = gesture(&app, button, button);
     assert!(matches!(menu.as_slice(), [Msg::Options(PEER, _)]));
     let mut actions = into_stream(app.update(menu[0].clone()))
@@ -913,7 +925,7 @@ async fn mouse_drags_pins_and_groups_without_opening_the_chat() -> AppResult<()>
     };
     assert!(anchor.contains(button));
     let _ = app.update(Msg::Open(Dialog::Organize(PEER, anchor)));
-    let pin = Point::new(293., 352.);
+    let pin = Point::new(317., 246.);
     assert!(matches!(
         gesture(&app, pin, pin).as_slice(),
         [Msg::Pin(PEER, false)]
@@ -1043,28 +1055,29 @@ async fn mouse_moves_project_headers_and_opens_their_own_menu() -> AppResult<()>
     let (mut app, _) = App::boot(std::env::temp_dir());
     app.engine = Some(e.clone());
     let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
-    let first = Point::new(90., 329.);
+    capture(&app, 1060, 690, "groups")?;
+    let first = Point::new(112., 222.);
     assert!(matches!(gesture(&app,first,first).as_slice(),[Msg::Expand(k,false)] if k==&key));
     assert!(
-        matches!(gesture(&app,first,Point::new(90.,440.)).as_slice(),[Msg::MoveGroup(k,Placement::After(a))] if k==&key && a==&target)
+        matches!(gesture(&app,first,Point::new(112.,334.)).as_slice(),[Msg::MoveGroup(k,Placement::After(a))] if k==&key && a==&target)
     );
     assert!(
-        matches!(gesture(&app,first,Point::new(90.,213.)).as_slice(),[Msg::MoveGroup(k,Placement::Pinned)] if k==&key)
+        matches!(gesture(&app,first,Point::new(112.,109.)).as_slice(),[Msg::MoveGroup(k,Placement::Pinned)] if k==&key)
     );
     assert!(gesture(&app, first, Point::new(650., 350.)).is_empty());
-    let more = Point::new(264., 329.);
+    let more = Point::new(288., 222.);
     assert!(matches!(gesture(&app,more,more).as_slice(),[Msg::GroupOptions(k,_)] if k==&key));
     let _ = app.update(Msg::Open(Dialog::GroupOptions(
         key.clone(),
         iced::Rectangle {
-            x: 249.,
-            y: 313.,
+            x: 273.,
+            y: 207.,
             width: 30.,
             height: 30.,
         },
     )));
     render(&app, 1060, 690)?;
-    let pin = Point::new(275., 403.);
+    let pin = Point::new(299., 297.);
     assert!(
         matches!(gesture(&app,pin,pin).as_slice(),[Msg::MoveGroup(k,Placement::Pinned)] if k==&key)
     );
@@ -1177,7 +1190,7 @@ async fn open_menus_hide_tooltips_and_survive_partial_repaints() -> AppResult<()
     app.engine = Some(e.clone());
     let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
     let anchor = |y| iced::Rectangle {
-        x: 249.,
+        x: 273.,
         y,
         width: 30.,
         height: 30.,
@@ -1185,22 +1198,22 @@ async fn open_menus_hide_tooltips_and_survive_partial_repaints() -> AppResult<()
     // Tiny Skia can damage exactly the antialiased bounds of an ellipsis
     // behind the menu, including the half-pixel left edge.
     let strip = |y| iced::Rectangle {
-        x: 257.5,
+        x: 281.5,
         y,
         width: 13.,
         height: 58.,
     };
     check_menu_paint(
         &mut app,
-        Dialog::Organize(PEER, anchor(234.)),
-        Point::new(264., 249.),
-        strip(280.),
+        Dialog::Organize(PEER, anchor(128.)),
+        Point::new(288., 143.),
+        strip(174.),
     )?;
     check_menu_paint(
         &mut app,
-        Dialog::GroupOptions(key, anchor(313.)),
-        Point::new(264., 329.),
-        strip(360.),
+        Dialog::GroupOptions(key, anchor(207.)),
+        Point::new(288., 222.),
+        strip(254.),
     )
 }
 
@@ -1282,7 +1295,8 @@ async fn attachments_drop_preview_send_and_reopen() -> AppResult<()> {
     let message_id = message.id;
     app.feed.replace(data);
     render(&app, 1060, 690)?;
-    let point = Point::new(998., 385.);
+    capture(&app, 1060, 690, "images")?;
+    let point = Point::new(1008., 288.);
     let click = gesture(&app, point, point);
     assert!(
         matches!(click.as_slice(),[Msg::Viewer(viewer::Input::Open(viewer::Target::Sent(id,1)))] if *id==message_id)
@@ -1298,15 +1312,19 @@ async fn attachments_picker_and_paste_are_scoped_to_composer() -> AppResult<()> 
     let (mut app, _) = App::boot(std::env::temp_dir());
     app.engine = Some(engine.clone());
     let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&engine, s).await?))));
-    let plus = Point::new(333., 649.);
+    capture(&app, 1060, 690, "editor")?;
+    let plus = Point::new(362., 645.);
     assert!(matches!(
         gesture(&app, plus, plus).as_slice(),
         [Msg::Attach(Input::Begin(Some(CHAT), Source::Picker))]
     ));
     let _ = app.update(Msg::Paste(CHAT, "C:\\example.txt".into()));
-    assert_eq!(app.inputs[&CHAT], "C:\\example.txt");
+    assert_eq!(
+        composer::prompt(&app.feed.editors[&CHAT]),
+        "C:\\example.txt"
+    );
     assert!(app.attachments.drafts.is_empty());
-    let _ = app.update(Msg::Paste(CHAT, "C:\\example.txt".into()));
+    let _ = app.update(Msg::Paste(CHAT, String::new()));
     assert_eq!(app.attachments.drafts[&CHAT].loading, 1);
     let _ = app.update(Msg::Attach(Input::Loaded(
         CHAT,
@@ -1314,7 +1332,10 @@ async fn attachments_picker_and_paste_are_scoped_to_composer() -> AppResult<()> 
     )));
     assert_eq!(app.attachments.drafts[&CHAT].loading, 0);
     assert!(app.notice.is_some());
-    assert_eq!(app.inputs[&CHAT], "C:\\example.txt");
+    assert_eq!(
+        composer::prompt(&app.feed.editors[&CHAT]),
+        "C:\\example.txt"
+    );
     Ok(())
 }
 
@@ -1434,7 +1455,7 @@ async fn usage_indicators_show_connected_accounts_and_dismiss_outside() -> AppRe
         .sources()
         .all(|(_, entry)| entry.fraction() == Some(0.35)));
     assert!(app.limits.panel.is_none());
-    for (x, source) in [54., 147., 233.].into_iter().zip(sources) {
+    for (x, source) in [100., 185., 265.].into_iter().zip(sources) {
         let point = Point::new(x, 656.);
         assert!(matches!(gesture(&app,point,point).as_slice(),
             [Msg::Limits(Input::Open(s))] if *s == source));
@@ -1579,4 +1600,180 @@ async fn old_image_falls_back_to_preview_and_cannot_reopen_after_esc() -> AppRes
         }
     }
     Err(AppError::NotFound("missing image result".into()))
+}
+
+#[tokio::test]
+async fn graphite_shell_renders_markdown_activity_and_two_independent_editors() -> AppResult<()> {
+    use limits::{Input, Source};
+    use providers::{usage::Remaining, ReplyStage};
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    e.rename_chat(CHAT, "Валідація даних").await?;
+    e.rename_chat(PEER, "Рев’ю запиту").await?;
+    for name in ["Схема таблиць", "Архітектура API", "Перевірка імпорту"]
+    {
+        e.create_chat(A, name).await?;
+    }
+    e.create_chat(C, "Нотатки до релізу").await?;
+    e.change_chat(CHAT, ChatChange::Pin(true)).await?;
+    e.change_chat(PEER, ChatChange::Pin(true)).await?;
+    e.change_chat(CHAT, ChatChange::Model(Some(ModelId("Gemini Pro".into()))))
+        .await?;
+    e.change_chat(PEER, ChatChange::Model(Some(ModelId("GPT-5".into()))))
+        .await?;
+    e.refresh_models(B).await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    for (source, left) in [
+        (Source::Codex, 35.),
+        (Source::Antigravity, 72.),
+        (Source::Claude, 14.),
+    ] {
+        let key = app.limits.request_id(source)?;
+        let mut report = e.agent_usage(A).await?;
+        report.limits[1].left = Remaining::Percent(left);
+        let _ = app.update(Msg::Limits(Input::Loaded(
+            source,
+            key,
+            Ok(Arc::new(report)),
+        )));
+    }
+    let question = "Як у Rust перевірити назву проєкту перед записом у базу?";
+    let mut user = message(50, CHAT, question);
+    user.role = MessageRole::User;
+    app.feed.data.history.insert(CHAT, vec![Arc::new(user)]);
+    for stage in [
+        ReplyStage::Thinking,
+        ReplyStage::Writing,
+        ReplyStage::Saving,
+    ] {
+        app.feed.apply(Some(Event::RunProgress {
+            chat_id: CHAT,
+            run_id: RUN,
+            stage,
+        }));
+    }
+    let answer="## Перевірка назви проєкту\n\nВикористай `trim()`, щоб прибрати пробіли з обох боків. Перевіряти потрібно **очищену назву**.\n\n```rust\nfn project_name(raw: &str) -> Option<&str> {\n    let name = raw.trim();\n    (!name.is_empty()).then_some(name)\n}\n```\n\n### Що варто перевірити\n\n- Порожній рядок або самі пробіли повернуть `None`.\n- У назві *Карта міста* пробіл між словами збережеться.";
+    let m = message(51, CHAT, answer);
+    let mid = m.id;
+    app.feed.apply(Some(Event::MessageCommitted {
+        run_id: RUN,
+        message: Arc::new(m),
+    }));
+    for _ in 0..60 {
+        app.feed.tick();
+    }
+    let done = app
+        .feed
+        .completed
+        .get_mut(&mid)
+        .ok_or_else(|| AppError::NotFound("completion".into()))?;
+    assert_eq!(done.stages.len(), 4);
+    done.elapsed = std::time::Duration::from_millis(7200);
+    let _ = app.update(Msg::Paste(
+        CHAT,
+        "Додай тести для цих випадків.\nПеревір також українські назви.".into(),
+    ));
+    capture(&app, 1320, 840, "chat")?;
+    let _ = app.update(Msg::ToggleSteps(mid));
+    assert!(app.feed.completed[&mid].expanded);
+    let _ = app.update(Msg::ShowAgent(
+        A,
+        iced::Rectangle {
+            x: 1278.,
+            y: 7.,
+            width: 30.,
+            height: 30.,
+        },
+    ));
+    capture(&app, 1320, 840, "agent")?;
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::ToggleSteps(mid));
+    let mut peer = message(62, PEER, "На що звернути увагу під час рев’ю?");
+    peer.role = MessageRole::User;
+    app.feed.data.history.insert(PEER, vec![Arc::new(peer)]);
+    app.feed.data.selection.split = Some(PEER);
+    app.feed.editors.insert(PEER, Default::default());
+    app.feed.apply(Some(Event::RunStateChanged {
+        agent_id: B,
+        chat_id: PEER,
+        run_id: RUN,
+        state: RunState::Streaming,
+    }));
+    app.feed.apply(Some(Event::MessageDelta{chat_id:PEER,run_id:RUN,text:"### Межі перевірки\n\n1. Додай перевірку на **порожній рядок**.\n2. Для Unicode рахуй символи, а не байти.\n\n```rust\nlet length = name.chars().count();".into()}));
+    for _ in 0..60 {
+        app.feed.tick();
+    }
+    assert_eq!(composer::prompt(&app.feed.editors[&PEER]), "");
+    assert_eq!(app.feed.editors[&CHAT].line_count(), 2);
+    capture(&app, 1320, 840, "split")?;
+    capture(&app, 1060, 690, "compact")?;
+    for (x, id) in [(661., A), (1033., B)] {
+        let at = Point::new(x, 22.);
+        let messages = gesture(&app, at, at);
+        assert!(
+            messages
+                .iter()
+                .any(|msg| matches!(msg,Msg::AgentOptions(owner,_) if *owner==id)),
+            "Missing agent menu at {x}"
+        );
+    }
+    let _ = app.update(Msg::ShowAgent(
+        B,
+        iced::Rectangle {
+            x: 1278.,
+            y: 7.,
+            width: 30.,
+            height: 30.,
+        },
+    ));
+    capture(&app, 1320, 840, "menu")?;
+    let _ = app.update(Msg::Close);
+    app.feed.apply(Some(Event::PendingApprovalCreated {
+        approval: approval(),
+    }));
+    let _ = app.update(Msg::Tab(Tab::Inbox));
+    capture(&app, 1160, 720, "inbox")?;
+    let _ = app.update(Msg::Tab(Tab::Graph));
+    app.feed.apply(Some(Event::RunStateChanged {
+        agent_id: B,
+        chat_id: PEER,
+        run_id: RUN,
+        state: RunState::Completed,
+    }));
+    app.feed.data.graph.pending_approvals.clear();
+    capture(&app, 1320, 840, "graph")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn code_copy_writes_only_the_clicked_block_to_the_clipboard_task() -> AppResult<()> {
+    use iced::futures::StreamExt;
+    use iced_widget::runtime::{clipboard, task::into_stream, Action as Runtime};
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let mut data = Data::load(&e, s).await?;
+    data.history.insert(
+        CHAT,
+        vec![Arc::new(message(
+            65,
+            CHAT,
+            "~~~rs\nlet x = 1;\n~~~\n\n~~~py\nprint('Привіт')\n~~~",
+        ))],
+    );
+    app.feed.replace(data);
+    let point = Point::new(988., 86.);
+    let clicks = gesture(&app, point, point);
+    let [Msg::CopyCode(code)] = clicks.as_slice() else {
+        return Err(AppError::NotFound("Copy code".into()));
+    };
+    let mut writes = into_stream(app.update(Msg::CopyCode(Arc::clone(code))))
+        .ok_or_else(|| AppError::NotFound("clipboard task".into()))?;
+    assert!(
+        matches!(writes.next().await, Some(Runtime::Clipboard(clipboard::Action::Write{contents,..})) if contents=="let x = 1;\n")
+    );
+    Ok(())
 }

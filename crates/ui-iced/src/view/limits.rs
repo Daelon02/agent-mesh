@@ -19,63 +19,28 @@ impl Limits {
                 Some(_) => TEXT,
                 None => MUTED,
             };
-            let meter = row![
-                canvas(Gauge(percent)).width(20).height(20),
-                text(value).size(14).color(color)
+            let track = progress_bar(0.0..=1.0, percent.unwrap_or_default())
+                .height(3)
+                .style(move |_| progress_bar::Style {
+                    background: LINE.into(),
+                    bar: if color == AMBER { AMBER } else { ACCENT }.into(),
+                    border: Border::default().rounded(2),
+                });
+            let label = column![
+                text(source.name()).size(12).color(MUTED),
+                text(value).size(13).color(color),
+                track
             ]
-            .align_y(Center)
             .spacing(3);
-            let label = column![text(source.name()).size(12).color(MUTED), meter]
-                .align_x(Center)
-                .spacing(2);
             indicators = indicators.push(
                 button(container(label).center_x(Fill))
-                    .padding([5, 2])
+                    .padding([6, 8])
                     .width(Fill)
                     .on_press(Msg::Limits(Input::Open(source)))
                     .style(|_, s| btn(PANEL, TEXT, s)),
             );
         }
         indicators.into()
-    }
-}
-
-struct Gauge(Option<f32>);
-impl canvas::Program<Msg> for Gauge {
-    type State = ();
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &iced::Renderer,
-        _: &Theme,
-        b: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut f = canvas::Frame::new(renderer, Size::new(b.width + b.x, b.height + b.y));
-        let center = Point::new(10., 10.);
-        let stroke = canvas::Stroke::default().with_width(2.);
-        f.stroke(
-            &canvas::Path::circle(center, 7.),
-            stroke.with_color(color!(0x53565e)),
-        );
-        let fraction = self.0.unwrap_or_default();
-        if fraction > 0. {
-            let start = -std::f32::consts::FRAC_PI_2;
-            let arc = canvas::Path::new(|p| {
-                p.arc(canvas::path::Arc {
-                    center,
-                    radius: 7.,
-                    start_angle: iced::Radians(start),
-                    end_angle: iced::Radians(start + fraction * std::f32::consts::TAU),
-                })
-            });
-            f.stroke(
-                &arc,
-                stroke.with_color(if fraction < 0.15 { AMBER } else { ACCENT }),
-            );
-        }
-        f.fill(&canvas::Path::circle(center, 2.), MUTED);
-        vec![f.into_geometry()]
     }
 }
 
@@ -212,7 +177,7 @@ pub(super) fn popup<'a>(limits: &Limits, source: Source, base: impl Into<Ui<'a>>
         dismiss,
         container(opaque(menu))
             .align_bottom(Fill)
-            .padding(iced::Padding::default().left(12).bottom(68))
+            .padding(iced::Padding::default().left(60).bottom(74))
     ]
     .into()
 }

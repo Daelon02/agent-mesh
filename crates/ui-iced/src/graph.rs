@@ -156,7 +156,7 @@ pub fn label(mode: EdgeMode) -> (String, Color) {
     match mode {
         EdgeMode::Auto { max_hops } => (format!("Auto({max_hops})"), ACCENT),
         EdgeMode::RequireApproval => ("Approval".into(), AMBER),
-        EdgeMode::Manual => ("Manual".into(), iced::color!(0xa5a3ff)),
+        EdgeMode::Manual => ("Manual".into(), view::MANUAL),
     }
 }
 pub struct Board<'a> {
@@ -291,7 +291,7 @@ pub enum Gesture {
 fn box_at(frame: &mut Frame, r: Rectangle, bg: Color, line: Color) {
     let path = Path::rounded_rectangle(r.position(), r.size(), 10.into());
     frame.fill(&path, bg);
-    frame.stroke(&path, Stroke::default().with_width(1.3).with_color(line));
+    frame.stroke(&path, Stroke::default().with_width(1.).with_color(line));
 }
 fn write(frame: &mut Frame, p: Point, s: impl Into<String>, size: f32, c: Color) {
     frame.fill_text(Text {
@@ -500,7 +500,7 @@ impl canvas::Program<Msg> for Board<'_> {
             box_at(
                 &mut f,
                 rect(p),
-                iced::color!(0x1b2635),
+                PANEL,
                 if self.data.selection.agent == Some(a.id) {
                     ACCENT
                 } else {

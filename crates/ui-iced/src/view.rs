@@ -2,8 +2,10 @@ use super::*;
 mod backdrop;
 pub(crate) mod drag;
 pub(crate) mod limits;
+mod markdown;
 mod model;
 mod rail;
+mod shell;
 use iced::{
     color,
     widget::{
@@ -16,25 +18,39 @@ use iced::{
 use rail::{icon, icon_button, Icon};
 use std::fmt::Display;
 type Ui<'a> = Element<'a, Msg>;
-pub const ACCENT: Color = color!(0x61e2c1);
-pub const MUTED: Color = color!(0xa5a9b2);
-pub const TEXT: Color = color!(0xeff0f3);
-pub const PANEL: Color = color!(0x212225);
-pub const LINE: Color = color!(0x36383d);
-pub const AMBER: Color = color!(0xf6bb68);
+pub const ACCENT: Color = color!(0x5eead4);
+pub const MUTED: Color = color!(0x8e93a0);
+pub const TEXT: Color = color!(0xeceef2);
+pub const PANEL: Color = color!(0x1e2026);
+pub const LINE: Color = color!(0x2a2d35);
+pub const AMBER: Color = color!(0xf5b962);
+pub const MANUAL: Color = color!(0x9ea3ff);
 const RED: Color = color!(0xff8992);
-const BG: Color = color!(0x151619);
-const RAISED: Color = color!(0x2d2f34);
-const SELECTED: Color = color!(0x193739);
+const BG: Color = color!(0x111215);
+const RAIL: Color = color!(0x141519);
+const SIDE: Color = color!(0x17181c);
+const RAISED: Color = color!(0x252830);
+const SELECTED: Color = RAISED;
+const COMPOSER: Color = color!(0x1d1f25);
+
 pub fn theme() -> Theme {
-    Theme::custom(
-        "Mesh".into(),
+    Theme::custom_with_fn(
+        "Graphite".into(),
         iced::theme::Palette {
             background: BG,
             text: TEXT,
             primary: ACCENT,
             success: ACCENT,
             danger: RED,
+        },
+        |palette| {
+            let mut theme = iced::theme::palette::Extended::generate(palette);
+            theme.background.weak.color = PANEL;
+            theme.background.strong.color = LINE;
+            theme.secondary.base.color = RAISED;
+            theme.primary.strong.color = RAISED;
+            theme.primary.strong.text = ACCENT;
+            theme
         },
     )
 }
@@ -156,9 +172,7 @@ fn image_viewer(viewer: &viewer::Viewer) -> Ui<'_> {
                 .scale_step(0.18),
         );
     }
-    container(area)
-        .style(|_| surface(color!(0x0d0e10), 0.))
-        .into()
+    container(area).style(|_| surface(BG, 0.)).into()
 }
 
 fn message_body(content: &str, user: bool, split: bool) -> Ui<'_> {
@@ -166,15 +180,15 @@ fn message_body(content: &str, user: bool, split: bool) -> Ui<'_> {
     let body = text(content)
         .size(15)
         .line_height(iced::widget::text::LineHeight::Relative(1.55))
-        .color(color!(0xf0f0f1))
+        .color(TEXT)
         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
         .shaping(iced::widget::text::Shaping::Advanced);
     if !user {
-        return body.width(Fill).into();
+        return markdown::render(content);
     }
     let bubble = container(body)
         .padding([10, 16])
-        .style(|_| surface(color!(0x2d2d2e), 21.));
+        .style(|_| surface(PANEL, 21.));
     row![
         iced::widget::Space::with_width(FillPortion(if split { 1 } else { 3 })),
         container(bubble).align_right(FillPortion(if split { 9 } else { 7 }))
@@ -189,9 +203,9 @@ fn message_action(label: String, msg: Msg) -> Ui<'static> {
         .on_press(msg)
         .into()
 }
-fn activity(draft: &data::Draft) -> String {
+fn stage_name(stage: providers::ReplyStage) -> &'static str {
     use providers::ReplyStage::*;
-    let label = match draft.stage {
+    match stage {
         Preparing => "Preparing conversation",
         Connecting => "Connecting",
         CheckingAccount => "Checking subscription",
@@ -203,7 +217,11 @@ fn activity(draft: &data::Draft) -> String {
         Compacting => "Compacting context",
         Writing => "Writing reply",
         Saving => "Saving reply",
-    };
+    }
+}
+
+fn activity(draft: &data::Draft) -> String {
+    let label = stage_name(draft.stage);
     let elapsed = draft.started.elapsed();
     let dots = ["·", "··", "···"][(elapsed.as_millis() / 350 % 3) as usize];
     format!("{label}  {dots}  {}s", elapsed.as_secs())
@@ -243,12 +261,12 @@ fn btn(bg: Color, fg: Color, status: button::Status) -> button::Style {
     let fill = match status {
         button::Status::Hovered => {
             if bg == ACCENT {
-                color!(0x88f4d6)
+                TEXT
             } else {
-                LINE
+                RAISED
             }
         }
-        button::Status::Pressed => SELECTED,
+        button::Status::Pressed => LINE,
         _ => bg,
     };
     button::Style {
@@ -272,13 +290,13 @@ fn action(label: impl Into<String>, msg: Msg) -> Ui<'static> {
     control(label, msg, ACCENT, BG)
 }
 fn soft(label: impl Into<String>, msg: Msg) -> Ui<'static> {
-    control(label, msg, RAISED, TEXT)
+    control(label, msg, PANEL, TEXT)
 }
 fn link(label: impl Into<String>, msg: Msg) -> Ui<'static> {
     control(label, msg, Color::TRANSPARENT, ACCENT)
 }
 fn danger(label: &str, msg: Msg) -> Ui<'static> {
-    control(label, msg, color!(0x38232e), RED)
+    control(label, msg, PANEL, RED)
 }
 fn tab(label: &str, msg: Msg, selected: bool) -> Ui<'static> {
     if selected {
@@ -308,8 +326,37 @@ fn note(s: impl Into<String>) -> Ui<'static> {
 fn section(s: &str) -> Ui<'static> {
     text(s.to_uppercase()).size(12).color(MUTED).into()
 }
+fn field_style(_: &Theme, state: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: if state == text_input::Status::Hovered {
+            RAISED
+        } else {
+            BG
+        }
+        .into(),
+        border: Border {
+            width: 1.,
+            radius: 7.into(),
+            color: if state == text_input::Status::Focused {
+                ACCENT
+            } else {
+                LINE
+            },
+        },
+        icon: MUTED,
+        placeholder: MUTED,
+        value: TEXT,
+        selection: LINE,
+    }
+}
+
 fn field<'a>(hint: &str, s: &str, f: fn(String) -> Msg) -> Ui<'a> {
-    text_input(hint, s).on_input(f).padding(10).size(15).into()
+    text_input(hint, s)
+        .style(field_style)
+        .on_input(f)
+        .padding(10)
+        .size(15)
+        .into()
 }
 #[derive(Clone, Eq, PartialEq)]
 struct Choice<T>(T, String);
@@ -330,7 +377,12 @@ fn pick<T: Clone + Eq + 'static>(
         .cloned();
     pick_list(choices, value, move |c| on(c.0))
         .style(|_, status| pick_list::Style {
-            background: RAISED.into(),
+            background: if matches!(status, pick_list::Status::Active) {
+                PANEL
+            } else {
+                RAISED
+            }
+            .into(),
             text_color: TEXT,
             placeholder_color: MUTED,
             handle_color: MUTED,
@@ -400,34 +452,7 @@ fn empty(heading: &str, description: &str, button: Ui<'static>) -> Ui<'static> {
 impl App {
     pub fn view(&self) -> Ui<'_> {
         let data = &self.feed.data;
-        let head = row![
-            mark(32),
-            title("Agent Mesh", 21),
-            iced::widget::Space::with_width(34),
-            tab("Chats", Msg::Tab(Tab::Chats), self.tab == Tab::Chats),
-            tab("Graph", Msg::Tab(Tab::Graph), self.tab == Tab::Graph),
-            tab(
-                "Logs & Diagnostics",
-                Msg::Tab(Tab::Logs),
-                self.tab == Tab::Logs
-            ),
-            horizontal_space(),
-            badge(
-                if self.engine.is_some() {
-                    "●  Local SQLite"
-                } else {
-                    "Connecting…"
-                },
-                ACCENT
-            )
-        ]
-        .spacing(9)
-        .align_y(Center);
-        let mut layout = column![container(head)
-            .padding([14, 22])
-            .width(Fill)
-            .style(|_| surface(PANEL, 0.))]
-        .spacing(1);
+        let mut layout = column![].width(Fill);
         if self.form.is_none() {
             if let Some((msg, err)) = &self.notice {
                 layout = layout.push(
@@ -454,6 +479,7 @@ impl App {
         } else {
             match self.tab {
                 Tab::Logs => self.logs_view(),
+                Tab::Inbox => self.inbox(data),
                 Tab::Graph => self.graph_view(),
                 Tab::Chats => row![self.sidebar(data), self.conversations(data)]
                     .spacing(1)
@@ -461,7 +487,12 @@ impl App {
                     .into(),
             }
         };
-        let base = layout.push(body).height(Fill);
+        let base = row![self.navigation(), layout.push(body).height(Fill)].height(Fill);
+        if let Some((id, anchor)) = self.agent_menu {
+            if let Some(agent) = data.agent(id) {
+                return self.agent_popup(agent, anchor, base);
+            }
+        }
         if let Some(source) = self.limits.panel {
             return limits::popup(&self.limits, source, base);
         }
@@ -755,6 +786,7 @@ impl App {
             menu = menu.push(
                 row![
                     text_input("Folder name", &f.name)
+                        .style(field_style)
                         .on_input(Msg::Name)
                         .on_submit(Msg::Save)
                         .size(14)
@@ -814,6 +846,7 @@ impl App {
         } else {
             fields = fields.push(
                 text_input("Name", &f.name)
+                    .style(field_style)
                     .padding(11)
                     .on_input(Msg::Name)
                     .on_submit(Msg::Save),
@@ -889,131 +922,23 @@ impl App {
                 action("+  New agent", Msg::Open(Dialog::Agent(None))),
             );
         };
-        let mut contents = column![].height(Fill).width(Fill).spacing(10);
-        let neighbors = d.neighbors(agent);
-        let heading = s
-            .chat
-            .and_then(|id| d.chat(id))
-            .map_or(d.name(agent), |c| c.title.as_str());
-        let mut tools = row![title(
-            short(heading, if s.split.is_some() { 19 } else { 38 }),
-            20
-        )]
-        .align_y(Center)
-        .spacing(9);
-        if let Some(id) = s.chat {
-            let pinned = d.prefs.get(&id).is_some_and(|p| p.pinned);
-            tools = tools.push(icon_button(
-                Icon::Pin,
-                if pinned { "Unpin chat" } else { "Pin chat" },
-                Msg::Pin(id, !pinned),
-            ));
-        }
-        tools = tools.push(horizontal_space());
-        if let Some(split) = s.split {
-            let peers = d
-                .chats
-                .iter()
-                .filter(|c| neighbors.contains(&c.agent_id))
-                .map(|c| {
-                    Choice(
-                        c.id,
-                        format!(
-                            "{} / {}",
-                            short(d.name(c.agent_id), 14),
-                            short(&c.title, 20)
-                        ),
-                    )
-                })
-                .collect();
-            tools = tools
-                .push(
-                    container(pick(peers, Some(split), "Linked chat", |id| {
-                        Msg::Split(Some(id))
-                    }))
-                    .width(285),
-                )
-                .push(soft("Single View", Msg::Split(None)));
-        } else if let Some(peer) = d
-            .chats
-            .iter()
-            .filter(|c| neighbors.contains(&c.agent_id))
-            .max_by_key(|c| (c.created_at, c.id.0))
-        {
-            tools = tools.push(soft("Split View", Msg::Split(Some(peer.id))));
-        } else if neighbors.is_empty() {
-            tools = tools.push(soft("Link agents for Split View", Msg::Tab(Tab::Graph)));
-        } else {
-            let choices = d
-                .graph
-                .nodes
-                .iter()
-                .filter(|n| neighbors.contains(&n.agent.id))
-                .map(|n| {
-                    Choice(
-                        n.agent.id,
-                        format!("New chat · {}", short(&n.agent.name, 22)),
-                    )
-                })
-                .collect();
-            tools = tools.push(
-                container(pick(choices, None, "Split View · New chat", |id| {
-                    Msg::Run(Action::NewSplit(id))
-                }))
-                .width(245),
+        let mut contents = column![].width(Fill).height(Fill);
+        if !d.graph.pending_approvals.is_empty() {
+            contents = contents.push(
+                container(scrollable(self.approvals(d)))
+                    .max_height(118)
+                    .padding(6),
             );
         }
-        contents = contents.push(tools);
-        if !d.graph.pending_approvals.is_empty() {
-            let mut approvals = column![].spacing(5);
-            for p in &d.graph.pending_approvals {
-                let source = p.source_message_id;
-                let edge = p.edge_id;
-                let ws = d.agent(p.source_agent_id).map(|a| a.workspace_id);
-                let jump = Msg::Select(Selection {
-                    project: ws,
-                    agent: Some(p.source_agent_id),
-                    chat: Some(p.source_chat_id),
-                    split: None,
-                });
-                approvals = approvals.push(
-                    container(
-                        row![
-                            badge("Approval", AMBER),
-                            link(
-                                format!(
-                                    "{} → {}",
-                                    short(d.name(p.source_agent_id), 18),
-                                    short(d.name(p.target_agent_id), 18)
-                                ),
-                                jump
-                            ),
-                            horizontal_space(),
-                            action(
-                                "Approve",
-                                Msg::Run(Action::Approve(
-                                    source,
-                                    edge,
-                                    d.visible_target(p.target_agent_id)
-                                ))
-                            ),
-                            danger("Reject", Msg::Run(Action::Reject(source, edge)))
-                        ]
-                        .spacing(8)
-                        .align_y(Center),
-                    )
-                    .padding(7)
-                    .style(|_| panel(PANEL)),
-                );
-            }
-            contents = contents.push(container(scrollable(approvals)).max_height(118));
-        }
-        let mut panes = row![self.pane(d, agent, s.chat)].spacing(12).height(Fill);
+        let mut panes = row![self.pane(d, agent, s.chat)].height(Fill);
         if let Some(c) = s.split.and_then(|id| d.chat(id)) {
-            panes = panes.push(self.pane(d, c.agent_id, Some(c.id)));
+            panes = panes.push(iced::widget::vertical_rule(1)).push(self.pane(
+                d,
+                c.agent_id,
+                Some(c.id),
+            ));
         }
         container(contents.push(panes))
-            .padding(16)
             .width(Fill)
             .height(Fill)
             .into()
@@ -1040,70 +965,16 @@ impl App {
                 models.push(Choice(Some(id.clone()), short(&id.0, 54)));
             }
         }
-        let heading = chat.and_then(|id| d.chat(id)).map_or_else(
-            || a.name.to_owned(),
-            |c| format!("{} / {}", short(&a.name, 18), short(&c.title, 26)),
-        );
-        let mut buttons = row![
-            soft("Refresh Models", Msg::Run(Action::Models(agent))),
-            soft("Health", Msg::Run(Action::Health(agent)))
-        ]
-        .spacing(5);
-        if let Some(login) = self.signing_in.get(&agent) {
-            buttons = row![note(login_status(login.stage, a.provider_kind))]
-                .spacing(8)
-                .align_y(Center);
-            if login.stage == LoginStage::Browser {
-                buttons = buttons.push(soft("Cancel", Msg::CancelLogin(agent)));
-            }
-        } else if matches!(
-            a.auth_mode.channel(),
-            AuthChannel::OAuth | AuthChannel::Subscription
-        ) {
-            let login = action("Login", Msg::Run(Action::Login(agent)));
-            let login: Ui<'_> = if a.provider_kind == ProviderKind::ClaudeDesktop {
-                iced::widget::tooltip(
-                    login,
-                    text("Claude Code requires Pro, Max or Ultra. Claude Free is unsupported.")
-                        .size(13),
-                    iced::widget::tooltip::Position::Bottom,
-                )
-                .padding(8)
-                .style(|_| panel(RAISED))
-                .into()
-            } else {
-                login
-            };
-            buttons = buttons
-                .push(login)
-                .push(soft("Logout", Msg::Run(Action::Logout(agent))));
-        } else if a.auth_mode.channel() == AuthChannel::WebSubscription {
-            buttons = buttons.push(soft("Login in Chrome", Msg::Run(Action::Login(agent))));
-        }
-        let state = d
-            .graph
-            .nodes
-            .iter()
-            .find(|node| node.agent.id == agent)
-            .map(|n| status(&n.state))
-            .unwrap_or(("Idle", MUTED));
-        let mut layout = column![].spacing(9);
-        if d.selection.split.is_some() {
-            layout = layout.push(title(heading, 16)).push(buttons.wrap());
-        } else {
-            layout = layout.push(
-                row![
-                    badge(short(&a.name, 18), ACCENT),
-                    badge(state.0, state.1),
-                    horizontal_space(),
-                    buttons.wrap()
-                ]
-                .spacing(8)
-                .align_y(Center),
-            );
+        let split = d.selection.split.is_some();
+        let mut layout = column![
+            self.chat_header(d, a, chat),
+            iced::widget::horizontal_rule(1)
+        ];
+        if let Some(banner) = self.login_banner(a, split) {
+            layout = layout.push(banner);
         }
         if let Some(id) = chat {
-            let mut feed = column![].spacing(17).padding([24, 14]).max_width(820);
+            let mut feed = column![].spacing(19).padding([22, 20]).max_width(820);
             if let Some(history) = d.history.get(&id) {
                 if history.is_empty() {
                     feed = feed.push(note("Send a message to start this conversation."));
@@ -1130,6 +1001,45 @@ impl App {
                         .width(Fill)
                         .spacing(7)
                         .align_x(iced::Alignment::End);
+                    if let Some(done) = self.feed.completed.get(&m.id) {
+                        let seconds = done.elapsed.as_secs_f32();
+                        let toggle = button(
+                            row![
+                                icon(
+                                    if done.expanded {
+                                        Icon::Down
+                                    } else {
+                                        Icon::Right
+                                    },
+                                    MUTED
+                                ),
+                                text(format!(
+                                    "Completed in {seconds:.1}s · {} steps",
+                                    done.stages.len()
+                                ))
+                                .size(13)
+                            ]
+                            .align_y(Center)
+                            .spacing(4),
+                        )
+                        .padding([4, 2])
+                        .style(|_, st| btn(Color::TRANSPARENT, MUTED, st))
+                        .on_press(Msg::ToggleSteps(m.id));
+                        body = body.push(container(toggle).width(Fill));
+                        if done.expanded {
+                            let stages =
+                                column(done.stages.iter().enumerate().map(|(i, stage)| {
+                                    note(format!("{}   {}", i + 1, stage_name(*stage)))
+                                }))
+                                .spacing(5);
+                            body = body.push(
+                                container(stages)
+                                    .padding(12)
+                                    .width(Fill)
+                                    .style(|_| panel(PANEL)),
+                            );
+                        }
+                    }
                     if let Some(cards) = d.attachments.get(&m.id) {
                         body =
                             body.push(
@@ -1149,7 +1059,7 @@ impl App {
                     }
                     let links = d.links.get(&m.id).map(Vec::as_slice).unwrap_or_default();
                     let mut badges = row![].spacing(5);
-                    let mut show = false;
+
                     let mut delivered = HashSet::new();
                     for l in links {
                         let (who, where_to, prefix) = if l.source == m.id {
@@ -1168,11 +1078,9 @@ impl App {
                             format!("{prefix} {}", short(d.name(who), 22)),
                             Msg::Select(selection),
                         ));
-                        show = true;
                     }
                     if links.is_empty() && matches!(m.origin, MessageOrigin::Forwarded { .. }) {
                         badges = badges.push(note("← Source removed"));
-                        show = true;
                     }
                     if m.role == MessageRole::Assistant {
                         for e in &outgoing {
@@ -1185,7 +1093,6 @@ impl App {
                                         d.visible_target(e.target_agent_id),
                                     )),
                                 ));
-                                show = true;
                             }
                         }
                     }
@@ -1194,28 +1101,20 @@ impl App {
                     } else {
                         iced::Alignment::Start
                     };
-                    let mut footer = container(badges.wrap()).width(Fill).align_x(side);
-                    if show {
-                        let padding = iced::Padding::default();
-                        footer = footer.padding(if user {
-                            padding.right(34)
-                        } else {
-                            padding.left(34)
-                        });
+                    if !m.content.is_empty() {
+                        badges = badges.push(rail::tip(
+                            button(icon(Icon::Copy, MUTED))
+                                .padding(4)
+                                .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
+                                .on_press(Msg::Copy(Arc::clone(m)))
+                                .into(),
+                            "Copy",
+                        ));
                     }
-                    let content = column![body, row![iced::widget::Space::new(0, 26), footer]]
-                        .spacing(4)
-                        .width(Fill);
-                    if m.content.is_empty() {
-                        feed = feed.push(content);
-                        continue;
-                    }
-                    let copy = button(icon(Icon::Copy, MUTED))
-                        .padding(4)
-                        .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
-                        .on_press(Msg::Copy(Arc::clone(m)));
-                    let copy = container(copy).width(Fill).align_x(side).align_bottom(Fill);
-                    feed = feed.push(iced::widget::hover(content, copy));
+                    let footer = container(badges.align_y(Center).wrap())
+                        .width(Fill)
+                        .align_x(side);
+                    feed = feed.push(column![body, footer].spacing(4).width(Fill));
                 }
             }
             for draft in self.feed.drafts.values().filter(|d| d.chat == id) {
@@ -1227,24 +1126,33 @@ impl App {
                         d.selection.split.is_some(),
                     ));
                 }
-                reply = reply.push(text(activity(draft)).size(14).color(color!(0x929499)));
+                reply = reply.push(text(activity(draft)).size(14).color(MUTED));
                 feed = feed.push(reply);
             }
-            let input = self.inputs.get(&id).map_or("", String::as_str);
-            let composer = text_input("Write a message…", input)
-                .size(15)
-                .padding([8, 4])
-                .on_input(move |v| Msg::Input(id, v))
-                .on_paste(move |s| Msg::Paste(id, s))
-                .on_submit(Msg::Send(id))
-                .style(|_, _| text_input::Style {
-                    background: Color::TRANSPARENT.into(),
-                    border: Border::default(),
-                    icon: MUTED,
-                    placeholder: color!(0xa6a7ad),
-                    value: TEXT,
-                    selection: SELECTED,
-                });
+            let Some(input) = self.feed.editors.get(&id) else {
+                return note("Opening chat…");
+            };
+            let composer = container(
+                text_editor(input)
+                    .placeholder("Write a message…")
+                    .size(15)
+                    .line_height(text::LineHeight::Absolute(22.into()))
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .height(iced::Length::Shrink)
+                    .padding([0, 5])
+                    .key_binding(move |key| composer::binding(id, key))
+                    .on_action(move |edit| Msg::Edit(id, edit))
+                    .style(|_, _| text_editor::Style {
+                        background: Color::TRANSPARENT.into(),
+                        border: Border::default(),
+                        icon: MUTED,
+                        placeholder: MUTED,
+                        value: TEXT,
+                        selection: LINE,
+                    }),
+            )
+            .max_height(7 * 22)
+            .width(Fill);
             let saving = self.nav.saving_models.contains(&id);
             let model = if saving {
                 note("Saving model…")
@@ -1261,8 +1169,11 @@ impl App {
                 button(icon(Icon::Stop, BG)).on_press(Msg::Run(Action::Cancel(id)))
             } else {
                 button(icon(Icon::Send, BG)).on_press_maybe(
-                    (!saving && !sending && !loading && (has_files || !input.trim().is_empty()))
-                        .then_some(Msg::Send(id)),
+                    (!saving
+                        && !sending
+                        && !loading
+                        && (has_files || input.lines().any(|line| !line.trim().is_empty())))
+                    .then_some(Msg::Send(id)),
                 )
             }
             .padding(8)
@@ -1270,8 +1181,8 @@ impl App {
                 background: Some(
                     match st {
                         button::Status::Hovered => ACCENT,
-                        button::Status::Disabled => color!(0x81848a),
-                        _ => Color::WHITE,
+                        button::Status::Disabled => MUTED,
+                        _ => TEXT,
                     }
                     .into(),
                 ),
@@ -1289,25 +1200,19 @@ impl App {
                     attachments::Source::Picker,
                 )),
             );
-            let controls: Ui<'_> = if d.selection.split.is_some() {
-                column![
-                    composer,
-                    row![
-                        menu,
-                        horizontal_space(),
-                        container(model).max_width(226),
-                        send
-                    ]
-                    .align_y(Center)
-                    .spacing(5)
-                ]
-                .into()
-            } else {
-                row![menu, composer, container(model).max_width(328), send]
-                    .align_y(Center)
-                    .spacing(6)
-                    .into()
-            };
+            let mut buttons = row![
+                menu,
+                container(model).max_width(if split { 210 } else { 328 }),
+                horizontal_space()
+            ]
+            .align_y(Center)
+            .spacing(6);
+            if !split {
+                buttons = buttons
+                    .push(text("Shift+Enter for a new line").size(12).color(MUTED))
+                    .push(iced::widget::Space::with_width(4));
+            }
+            let controls = column![composer, buttons.push(send)].spacing(10);
             let drop_here = self.attachments.dragging && self.attachment_target() == Some(id);
             let mut strip = column![].spacing(4);
             if let Some(draft) = draft.filter(|_| has_files) {
@@ -1332,23 +1237,34 @@ impl App {
             } else if loading {
                 strip = strip.push(note("Preparing attachments…"));
             }
-            let bar = container(column![strip, controls])
-                .width(Fill)
-                .padding([8, 10])
-                .style(move |_| {
-                    if drop_here {
-                        panel(SELECTED)
-                    } else {
-                        surface(color!(0x383a3f), 23.)
-                    }
-                });
+            let bar = container(column![strip, controls].spacing(
+                if has_files || loading || drop_here {
+                    8
+                } else {
+                    0
+                },
+            ))
+            .width(Fill)
+            .padding(iced::Padding::from([10, 12]).top(14))
+            .style(move |_| container::Style {
+                border: Border {
+                    color: if drop_here { ACCENT } else { LINE },
+                    radius: 16.into(),
+                    width: 1.,
+                },
+                ..surface(COMPOSER, 16.)
+            });
             layout = layout
                 .push(
                     scrollable(container(feed.width(Fill)).center_x(Fill))
                         .anchor_bottom()
                         .height(Fill),
                 )
-                .push(container(container(bar).max_width(828)).center_x(Fill));
+                .push(
+                    container(container(bar).max_width(780))
+                        .padding(if split { 10 } else { 18 })
+                        .center_x(Fill),
+                );
         } else {
             layout = layout.push(empty(
                 "No chats yet",
@@ -1359,14 +1275,7 @@ impl App {
         let pane = container(layout)
             .width(Fill)
             .height(Fill)
-            .padding(if d.selection.split.is_some() { 12 } else { 0 })
-            .style(move |_| {
-                if d.selection.split.is_some() {
-                    panel(BG)
-                } else {
-                    surface(BG, 0.)
-                }
-            });
+            .style(|_| surface(BG, 0.));
         if let Some(id) = chat.filter(|_| d.selection.split.is_some()) {
             iced::widget::mouse_area(pane)
                 .on_enter(Msg::Attach(attachments::Input::Over(id)))
@@ -1497,7 +1406,7 @@ impl App {
                 button(column![text(name).size(14), text(label).size(12).color(c)].spacing(4))
                     .width(Fill)
                     .padding(9)
-                    .style(|_, s| btn(RAISED, TEXT, s))
+                    .style(|_, s| btn(PANEL, TEXT, s))
                     .on_press(Msg::EditEdge(Some(edge.id))),
             );
         }
@@ -1523,7 +1432,7 @@ impl App {
                 container(scrollable(container(side).width(Fill).padding(16)))
                     .width(310)
                     .height(Fill)
-                    .style(|_| surface(PANEL, 0.))
+                    .style(|_| surface(SIDE, 0.))
             ]
             .height(Fill)
         ]

@@ -18,6 +18,7 @@ zip.workspace = true
 pdf-extract.workspace = true
 rfd.workspace = true
 unicode-segmentation.workspace = true
+pulldown-cmark.workspace = true
 core-domain.workspace = true
 iced.workspace = true
 orchestrator.workspace = true

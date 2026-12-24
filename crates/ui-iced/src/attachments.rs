@@ -304,7 +304,7 @@ pub fn event(event: iced::Event, status: iced::event::Status, _: iced::window::I
         Event::Window(Window::FileDropped(path)) => Input::Begin(None, Source::Drop(path)),
         Event::Window(Window::FileHovered(_)) => Input::Hover(true),
         Event::Window(Window::FilesHoveredLeft) => Input::Hover(false),
-        // The focused text input uses on_paste. Do not take paste events from
+        // The focused composer uses its own paste binding. Do not take paste events from
         // search, dialogs, or another editor.
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,

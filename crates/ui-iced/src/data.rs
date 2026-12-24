@@ -429,6 +429,7 @@ pub struct Draft {
     pub started: Instant,
     pub received: String,
     cursor: Reveal,
+    stages: Vec<ReplyStage>,
 }
 impl Draft {
     fn new(chat: ChatId) -> Self {
@@ -438,6 +439,13 @@ impl Draft {
             started: Instant::now(),
             received: String::new(),
             cursor: Reveal::default(),
+            stages: vec![ReplyStage::Preparing],
+        }
+    }
+    fn progress(&mut self, stage: ReplyStage) {
+        if self.stage != stage {
+            self.stage = stage;
+            self.stages.push(stage);
         }
     }
     pub fn visible(&self) -> &str {
@@ -445,8 +453,16 @@ impl Draft {
     }
 }
 
+pub struct Completion {
+    pub elapsed: Duration,
+    pub stages: Vec<ReplyStage>,
+    pub expanded: bool,
+}
+
 #[derive(Default)]
 pub struct Feed {
+    pub editors: HashMap<ChatId, iced::widget::text_editor::Content>,
+    pub completed: HashMap<MessageId, Completion>,
     pub data: Data,
     pub drafts: HashMap<RunId, Draft>,
     finishing: HashMap<MessageId, (Arc<ChatMessage>, Reveal)>,
@@ -454,6 +470,13 @@ pub struct Feed {
 
 impl Feed {
     pub fn replace(&mut self, data: Data) {
+        self.editors.retain(|id, _| data.chat(*id).is_some());
+        for id in [data.selection.chat, data.selection.split]
+            .into_iter()
+            .flatten()
+        {
+            self.editors.entry(id).or_default();
+        }
         let active: HashSet<_> = data.graph.runs.iter().map(|r| r.run_id).collect();
         self.drafts.retain(|run, _| active.contains(run));
         for r in &data.graph.runs {
@@ -518,7 +541,7 @@ impl Feed {
                 self.drafts
                     .entry(run_id)
                     .or_insert_with(|| Draft::new(chat_id))
-                    .stage = stage;
+                    .progress(stage);
                 return false;
             }
             Some(Event::LoginProgress { .. }) => return false,
@@ -531,7 +554,7 @@ impl Feed {
                     .drafts
                     .entry(run_id)
                     .or_insert_with(|| Draft::new(chat_id));
-                draft.stage = ReplyStage::Writing;
+                draft.progress(ReplyStage::Writing);
                 draft.received.push_str(&text);
                 return false;
             }
@@ -542,6 +565,15 @@ impl Feed {
                 } else {
                     None
                 };
+                if let Some(draft) = &draft {
+                    self.completed
+                        .entry(message.id)
+                        .or_insert_with(|| Completion {
+                            elapsed: draft.started.elapsed(),
+                            stages: draft.stages.clone(),
+                            expanded: false,
+                        });
+                }
                 if let Some(history) = self.data.history.get_mut(&message.chat_id) {
                     if history.iter().any(|m| m.id == message.id) {
                         return false;

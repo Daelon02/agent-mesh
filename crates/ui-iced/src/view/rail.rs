@@ -4,15 +4,17 @@ use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::column;
 use iced::widget::{tooltip, tooltip::Position};
 
-const SIDE: Color = color!(0x1c1d20);
-const ON: Color = color!(0x323439);
-const DIM: Color = color!(0x9a9da5);
-const LABEL: Color = color!(0xd9dbe0);
+const ON: Color = RAISED;
+const DIM: Color = MUTED;
+const LABEL: Color = TEXT;
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
     Search,
-    New,
+    Inbox,
+    Graph,
+    Logs,
+    Split,
     Import,
     Chat,
     Folder,
@@ -146,25 +148,40 @@ impl canvas::Program<Msg> for Glyph {
                 line(&[(5., 7.), (9., 11.), (13., 7.)]);
                 line(&[(2.5, 11.), (2.5, 15.), (15.5, 15.), (15.5, 11.)]);
             }
-            New => {
+            Split => {
+                line(&[(2., 3.), (16., 3.), (16., 15.), (2., 15.), (2., 3.)]);
+                line(&[(9., 3.), (9., 15.)]);
+            }
+            Inbox => {
                 line(&[
-                    (9., 3.),
-                    (4., 3.),
-                    (2.5, 4.5),
-                    (2.5, 14.),
-                    (4., 15.5),
-                    (13., 15.5),
-                    (14.5, 14.),
-                    (14.5, 9.),
+                    (2., 10.),
+                    (5., 3.),
+                    (13., 3.),
+                    (16., 10.),
+                    (16., 15.),
+                    (2., 15.),
+                    (2., 10.),
                 ]);
                 line(&[
-                    (6.5, 11.5),
-                    (7., 8.5),
-                    (13.5, 2.),
-                    (16., 4.5),
-                    (9.5, 11.),
-                    (6.5, 11.5),
+                    (2., 10.),
+                    (6., 10.),
+                    (7., 12.),
+                    (11., 12.),
+                    (12., 10.),
+                    (16., 10.),
                 ]);
+            }
+            Logs => {
+                line(&[(2., 2.), (16., 2.), (16., 16.), (2., 16.), (2., 2.)]);
+                line(&[(5., 6.), (8., 9.), (5., 12.)]);
+                line(&[(10., 12.), (13., 12.)]);
+            }
+            Graph => {
+                line(&[(5., 5.), (13., 9.), (5., 13.)]);
+                for c in [pt(4., 4.), pt(14., 9.), pt(4., 14.)] {
+                    f.fill(&Path::circle(c, 2.2), RAIL);
+                    f.stroke(&Path::circle(c, 2.2), stroke);
+                }
             }
         }
         vec![f.into_geometry()]
@@ -174,7 +191,7 @@ impl canvas::Program<Msg> for Glyph {
 pub(super) fn icon(kind: Icon, color: Color) -> Ui<'static> {
     canvas(Glyph(kind, color)).width(18).height(18).into()
 }
-fn tip<'a>(item: Ui<'a>, s: impl Into<String>) -> Ui<'a> {
+pub(super) fn tip<'a>(item: Ui<'a>, s: impl Into<String>) -> Ui<'a> {
     tooltip(item, text(s.into()).size(13), Position::FollowCursor)
         .gap(12)
         .padding(7)
@@ -228,21 +245,9 @@ pub(super) fn chooser<T: Clone + Eq + 'static>(
         .padding([7, 6])
         .into()
 }
-fn item(kind: Icon, label: &str, msg: Msg) -> Ui<'static> {
-    button(
-        row![icon(kind, LABEL), text(label.to_owned()).size(15)]
-            .align_y(Center)
-            .spacing(11),
-    )
-    .width(Fill)
-    .padding([8, 9])
-    .style(|_, st| btn(Color::TRANSPARENT, LABEL, st))
-    .on_press(msg)
-    .into()
-}
 // Canvas circles have fractional damage bounds in Tiny Skia. A rounded
 // quad includes an antialiasing margin in the compositor's damage calculation.
-fn more_button(label: &str, msg: Msg) -> Ui<'static> {
+pub(super) fn more_button(label: &str, msg: Msg) -> Ui<'static> {
     let dot = || container(iced::widget::Space::new(3, 3)).style(|_| surface(LABEL, 1.5));
     let dots = container(row![dot(), dot(), dot()].spacing(2))
         .width(18)
@@ -359,41 +364,73 @@ impl App {
                 } else {
                     format!(
                         "{ai} · {}",
-                        short(&a.name, if ai.len() > 8 { 9 } else { 13 })
+                        short(&a.name, if ai.len() > 8 { 12 } else { 15 })
                     )
                 };
                 Choice(a.id, label)
             })
             .collect();
+        let new = if s.project.is_none() {
+            Dialog::Project
+        } else if s.agent.is_none() {
+            Dialog::Agent(None)
+        } else {
+            Dialog::Chat(None)
+        };
+        let new_chat = button(
+            row![icon(Icon::Plus, TEXT), title("New Chat", 14)]
+                .spacing(6)
+                .align_y(Center),
+        )
+        .padding([7, 9])
+        .on_press(Msg::Open(new))
+        .style(|_, st| btn(PANEL, TEXT, st));
+        let search = button(
+            row![icon(Icon::Search, MUTED), text("Ctrl+K").size(12)]
+                .align_y(Center)
+                .spacing(6),
+        )
+        .padding([6, 11])
+        .style(|_, st| button::Style {
+            border: Border {
+                color: LINE,
+                width: 1.,
+                radius: 16.into(),
+            },
+            ..btn(Color::TRANSPARENT, MUTED, st)
+        })
+        .on_press(Msg::FindChats);
         let mut header = column![row![
-            chooser(choices, s.agent, "Choose AI", Msg::ChooseAgent, 17),
-            icon_button(Icon::Settings, "Manage agents and projects", Msg::Manage),
-            if self.nav.search.is_some() {
-                icon_button(Icon::Close, "Close search", Msg::SearchChats(None))
-            } else {
-                icon_button(
-                    Icon::Search,
-                    "Search all chats",
-                    Msg::SearchChats(Some(String::new())),
-                )
-            }
+            new_chat,
+            horizontal_space(),
+            tip(search.into(), "Search all chats")
         ]
         .align_y(Center)]
-        .spacing(4);
+        .spacing(7);
         if let Some(q) = &self.nav.search {
-            header = header.push(field("Search chats, AI or model", q, |s| {
-                Msg::SearchChats(Some(s))
-            }));
+            header = header.push(
+                row![
+                    text_input("Search chats, AI or model", q)
+                        .style(field_style)
+                        .id(text_input::Id::new(composer::SEARCH))
+                        .on_input(|s| Msg::SearchChats(Some(s)))
+                        .padding(7)
+                        .size(14),
+                    icon_button(Icon::Close, "Close search", Msg::SearchChats(None))
+                ]
+                .align_y(Center),
+            );
         }
+        let mut agents =
+            row![chooser(choices, s.agent, "Choose AI", Msg::ChooseAgent, 14)].align_y(Center);
         if let Some(id) = s.agent {
-            header = header
-                .push(item(Icon::New, "New chat", Msg::Open(Dialog::Chat(None))))
-                .push(item(
-                    Icon::Import,
-                    "Import chats",
-                    Msg::Import(import::Input::Open(id)),
-                ));
+            agents = agents.push(icon_button(
+                Icon::Import,
+                "Import chats",
+                Msg::Import(import::Input::Open(id)),
+            ));
         }
+        header = header.push(agents);
         let mut list = Directory::new();
         let q = self
             .nav
@@ -458,7 +495,7 @@ impl App {
                     let label = row![
                         icon(if open { Icon::Down } else { Icon::Right }, DIM),
                         icon(Icon::Folder, if pinned || open { ACCENT } else { LABEL }),
-                        text(short(&group.name, 19))
+                        text(short(&group.name, 18))
                             .size(14)
                             .width(Fill)
                             .wrapping(iced::widget::text::Wrapping::None),
@@ -559,7 +596,7 @@ impl App {
         container(column![header, list.view(), footer].spacing(10))
             .padding([12, 10])
             .height(Fill)
-            .width(292)
+            .width(264)
             .style(|_| surface(SIDE, 0.))
             .into()
     }
