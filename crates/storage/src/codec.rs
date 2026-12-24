@@ -30,7 +30,7 @@ fn decode(err: impl Into<sqlx::error::BoxDynError>) -> sqlx::Error {
     sqlx::Error::Decode(err.into())
 }
 
-fn id(row: &SqliteRow, column: &str) -> sqlx::Result<Uuid> {
+pub(super) fn id(row: &SqliteRow, column: &str) -> sqlx::Result<Uuid> {
     Uuid::try_parse(row.try_get(column)?).map_err(decode)
 }
 

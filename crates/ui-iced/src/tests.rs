@@ -353,6 +353,16 @@ async fn canvas_click_opens_agent_and_only_release_writes_project_coordinates() 
     let local = cam.screen(board.positions[&C] + Vector::new(30., 20.));
     let start = bounds.position() + Vector::new(local.x, local.y);
     let end = start + Vector::new(60., 30.);
+    let point = cam.screen(Point::new(266., 32.));
+    let edge = board
+        .edge_at(cam, point)
+        .ok_or_else(|| AppError::Graph("curve miss".into()))?;
+    assert!(data
+        .graph
+        .edges
+        .iter()
+        .any(|e| e.id == edge && e.source_agent_id == A));
+    assert_eq!(board.edge_at(cam, cam.screen(Point::new(266., 70.))), None);
     let mut state = graph::Gesture::default();
     let mut input = |event, p| {
         board
@@ -843,6 +853,12 @@ async fn pin_moves_are_relative_and_persist_across_restart() -> AppResult<()> {
     Ok(())
 }
 
+// The 28px directory tabs and 7px gap sit above all scrollable rows.
+const FILTER_OFFSET: f32 = 35.;
+fn sidebar_point(x: f32, y: f32) -> Point {
+    Point::new(x, y + FILTER_OFFSET)
+}
+
 fn gesture(app: &App, start: Point, end: Point) -> Vec<Msg> {
     use iced::mouse::{Button, Cursor, Event::*};
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
@@ -869,42 +885,11 @@ fn gesture(app: &App, start: Point, end: Point) -> Vec<Msg> {
     messages
 }
 
-#[tokio::test]
-async fn mouse_drags_pins_and_groups_without_opening_the_chat() -> AppResult<()> {
+async fn open_chat_menu(app: &mut App, button: Point, expected: ChatId) -> AppResult<()> {
     use iced::futures::StreamExt;
     use iced_widget::runtime::{task::into_stream, Action as RuntimeAction};
-    let (e, mut s) = fixture().await?;
-    s.split = None;
-    e.change_chat(PEER, ChatChange::Pin(true)).await?;
-    e.change_chat(CHAT, ChatChange::Pin(true)).await?;
-    let empty = e.get_agent(C).await?.workspace_id;
-    let (mut app, _) = App::boot(std::env::temp_dir());
-    app.engine = Some(e.clone());
-    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
-    // Logical coordinates in the 1060 x 690 minimum-size layout.
-    capture(&app, 1060, 690, "pins")?;
-    let top = Point::new(118., 143.);
-    let second = Point::new(118., 177.);
-    assert!(matches!(
-        gesture(&app, top, Point::new(120., 144.)).as_slice(),
-        [Msg::ChooseChat(PEER)]
-    ));
-    assert!(matches!(
-        gesture(&app, top, Point::new(118., 185.)).as_slice(),
-        [Msg::DropChat(PEER, ChatChange::PinAfter(CHAT))]
-    ));
-    assert!(matches!(
-        gesture(&app, second, Point::new(118., 135.)).as_slice(),
-        [Msg::DropChat(CHAT, ChatChange::PinBefore(PEER))]
-    ));
-    assert!(gesture(&app, top, Point::new(540., 143.)).is_empty());
-    let drop = gesture(&app, Point::new(118., 290.), Point::new(118., 359.));
-    assert!(
-        matches!(drop.as_slice(), [Msg::DropChat(PEER,ChatChange::Group(ChatGroup::Project(ws)))] if *ws==empty)
-    );
-    let button = Point::new(288., 143.);
-    let menu = gesture(&app, button, button);
-    assert!(matches!(menu.as_slice(), [Msg::Options(PEER, _)]));
+    let menu = gesture(app, button, button);
+    assert!(matches!(menu.as_slice(), [Msg::Options(id, _)] if *id == expected));
     let mut actions = into_stream(app.update(menu[0].clone()))
         .ok_or_else(|| AppError::NotFound("Menu task".into()))?;
     if let Some(RuntimeAction::Widget(mut op)) = actions.next().await {
@@ -918,14 +903,51 @@ async fn mouse_drags_pins_and_groups_without_opening_the_chat() -> AppResult<()>
         ui.operate(&renderer, op.as_mut());
         let _ = op.finish();
     }
-    let Some(RuntimeAction::Output(Msg::Open(Dialog::Organize(PEER, anchor)))) =
-        actions.next().await
+    let Some(RuntimeAction::Output(Msg::Open(Dialog::Organize(id, anchor)))) = actions.next().await
     else {
         return Err(AppError::NotFound("Chat menu anchor".into()));
     };
+    assert_eq!(id, expected);
     assert!(anchor.contains(button));
-    let _ = app.update(Msg::Open(Dialog::Organize(PEER, anchor)));
-    let pin = Point::new(317., 246.);
+    let _ = app.update(Msg::Open(Dialog::Organize(expected, anchor)));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn mouse_drags_pins_and_groups_without_opening_the_chat() -> AppResult<()> {
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    e.change_chat(PEER, ChatChange::Pin(true)).await?;
+    e.change_chat(CHAT, ChatChange::Pin(true)).await?;
+    let empty = e.get_agent(C).await?.workspace_id;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    // Logical coordinates in the 1060 x 690 minimum-size layout.
+    capture(&app, 1060, 690, "pins")?;
+    let top = sidebar_point(118., 143.);
+    let second = sidebar_point(118., 177.);
+    assert!(matches!(
+        gesture(&app, top, sidebar_point(120., 144.)).as_slice(),
+        [Msg::ChooseChat(PEER)]
+    ));
+    assert!(matches!(
+        gesture(&app, top, sidebar_point(118., 185.)).as_slice(),
+        [Msg::DropChat(PEER, ChatChange::PinAfter(CHAT))]
+    ));
+    assert!(matches!(
+        gesture(&app, second, sidebar_point(118., 135.)).as_slice(),
+        [Msg::DropChat(CHAT, ChatChange::PinBefore(PEER))]
+    ));
+    assert!(gesture(&app, top, sidebar_point(540., 143.)).is_empty());
+    let drop = gesture(&app, sidebar_point(118., 290.), sidebar_point(118., 359.));
+    assert!(
+        matches!(drop.as_slice(), [Msg::DropChat(PEER,ChatChange::Group(ChatGroup::Project(ws)))] if *ws==empty)
+    );
+    let button = sidebar_point(288., 143.);
+    open_chat_menu(&mut app, button, PEER).await?;
+    let pin = sidebar_point(317., 246.);
     assert!(matches!(
         gesture(&app, pin, pin).as_slice(),
         [Msg::Pin(PEER, false)]
@@ -1056,28 +1078,28 @@ async fn mouse_moves_project_headers_and_opens_their_own_menu() -> AppResult<()>
     app.engine = Some(e.clone());
     let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
     capture(&app, 1060, 690, "groups")?;
-    let first = Point::new(112., 222.);
+    let first = sidebar_point(112., 222.);
     assert!(matches!(gesture(&app,first,first).as_slice(),[Msg::Expand(k,false)] if k==&key));
     assert!(
-        matches!(gesture(&app,first,Point::new(112.,334.)).as_slice(),[Msg::MoveGroup(k,Placement::After(a))] if k==&key && a==&target)
+        matches!(gesture(&app,first,sidebar_point(112.,334.)).as_slice(),[Msg::MoveGroup(k,Placement::After(a))] if k==&key && a==&target)
     );
     assert!(
-        matches!(gesture(&app,first,Point::new(112.,109.)).as_slice(),[Msg::MoveGroup(k,Placement::Pinned)] if k==&key)
+        matches!(gesture(&app,first,sidebar_point(112.,109.)).as_slice(),[Msg::MoveGroup(k,Placement::Pinned)] if k==&key)
     );
-    assert!(gesture(&app, first, Point::new(650., 350.)).is_empty());
-    let more = Point::new(288., 222.);
+    assert!(gesture(&app, first, sidebar_point(650., 350.)).is_empty());
+    let more = sidebar_point(288., 222.);
     assert!(matches!(gesture(&app,more,more).as_slice(),[Msg::GroupOptions(k,_)] if k==&key));
     let _ = app.update(Msg::Open(Dialog::GroupOptions(
         key.clone(),
         iced::Rectangle {
             x: 273.,
-            y: 207.,
+            y: 207. + FILTER_OFFSET,
             width: 30.,
             height: 30.,
         },
     )));
     render(&app, 1060, 690)?;
-    let pin = Point::new(299., 297.);
+    let pin = sidebar_point(299., 297.);
     assert!(
         matches!(gesture(&app,pin,pin).as_slice(),[Msg::MoveGroup(k,Placement::Pinned)] if k==&key)
     );
@@ -1191,7 +1213,7 @@ async fn open_menus_hide_tooltips_and_survive_partial_repaints() -> AppResult<()
     let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
     let anchor = |y| iced::Rectangle {
         x: 273.,
-        y,
+        y: y + FILTER_OFFSET,
         width: 30.,
         height: 30.,
     };
@@ -1199,20 +1221,20 @@ async fn open_menus_hide_tooltips_and_survive_partial_repaints() -> AppResult<()
     // behind the menu, including the half-pixel left edge.
     let strip = |y| iced::Rectangle {
         x: 281.5,
-        y,
+        y: y + FILTER_OFFSET,
         width: 13.,
         height: 58.,
     };
     check_menu_paint(
         &mut app,
         Dialog::Organize(PEER, anchor(128.)),
-        Point::new(288., 143.),
+        sidebar_point(288., 143.),
         strip(174.),
     )?;
     check_menu_paint(
         &mut app,
         Dialog::GroupOptions(key, anchor(207.)),
-        Point::new(288., 222.),
+        sidebar_point(288., 222.),
         strip(254.),
     )
 }
@@ -1253,7 +1275,7 @@ async fn attachments_drop_preview_send_and_reopen() -> AppResult<()> {
     for path in [doc.clone(), png, doc] {
         let task = app.update(drop_file(path)?);
         let _ = app.update(Msg::Send(PEER));
-        assert!(!app.sending.contains(&PEER));
+        assert!(!app.busy_composers.contains(&PEER));
         let _ = app.update(result_of(task).await?);
     }
     let _ = app.update(Msg::Attach(Input::Remove(PEER, 2)));
@@ -1293,6 +1315,18 @@ async fn attachments_drop_preview_send_and_reopen() -> AppResult<()> {
     assert!(data.attachments[&message.id][1].image.is_some());
     assert!(data.history[&PEER][3].content.contains("Example file text"));
     let message_id = message.id;
+    assert_eq!(
+        e.attachment_text(message_id, 0).await?.as_deref(),
+        Some("Example file text")
+    );
+    let branch = e.fork_chat(PEER, message_id).await?;
+    let cloned = e.list_messages(branch.id).await?;
+    assert_eq!(cloned.len(), 3);
+    assert_eq!(e.attachment_previews(branch.id).await?.len(), 2);
+    assert_eq!(
+        e.attachment_image(cloned[2].id, 1).await?,
+        e.attachment_image(message_id, 1).await?
+    );
     app.feed.replace(data);
     render(&app, 1060, 690)?;
     capture(&app, 1060, 690, "images")?;
@@ -1945,6 +1979,7 @@ async fn mission_filters_badge_and_offscreen_approval_preview() -> AppResult<()>
     let other = engine.create_chat(C, "Editorial calendar").await?;
     let failed = engine.create_chat(A, "Audience research").await?;
     let project = engine.create_chat(B, "Pricing analysis").await?;
+    engine.update_agent_position(B, 380., 210.).await?;
     let mut edge = engine
         .graph_snapshot(GraphScope::AllProjects)
         .await?
@@ -1953,7 +1988,7 @@ async fn mission_filters_badge_and_offscreen_approval_preview() -> AppResult<()>
         .find(|e| e.source_agent_id == A)
         .ok_or_else(|| AppError::NotFound("edge".into()))?;
     edge.mode = EdgeMode::RequireApproval;
-    engine.update_edge(edge).await?;
+    let edge = engine.update_edge(edge).await?;
     let text = "Start with a small customer cohort. Track weekly retention and time to first value. After two weeks, invite participants to share feedback on the pilot. Збери пропозиції команди." ;
     engine.send_user_message(CHAT, text).await?;
     engine.wait_idle().await;
@@ -2040,7 +2075,747 @@ async fn mission_filters_badge_and_offscreen_approval_preview() -> AppResult<()>
     let _ = app.update(Msg::Tab(Tab::Graph));
     let _ = app.update(Msg::GraphPanel(mission::Panel::Activity));
     capture(&app, 1320, 840, "graph-activity")?;
+    let _ = app.update(Msg::EditEdge(Some(edge.id)));
+    capture(&app, 1320, 840, "selected")?;
     let _ = app.update(Msg::Tab(Tab::Chats));
     capture(&app, 1320, 840, "unread")?;
+    let _ = app.update(Msg::ToggleInspector(PEER));
+    capture(&app, 1320, 840, "chain")?;
+    let at = Point::new(869., 191.);
+    assert!(matches!(
+        gesture(&app, at, at).as_slice(),
+        [Msg::ChooseChat(CHAT)]
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mentions_resolve_names_providers_and_transfer_to_split() -> AppResult<()> {
+    let (engine, mut s) = fixture().await?;
+    s.split = None;
+    engine
+        .send_user_message(CHAT, "Summarize the interview notes.")
+        .await?;
+    engine.wait_idle().await;
+    let mut data = Data::load(&engine, s).await?;
+    assert_eq!(composer::mention(&data, A, "hello @Reviewer")?, None);
+    assert_eq!(
+        composer::mention(&data, A, "@chatGPT Перевір 🌍")?,
+        Some((B, "Перевір 🌍"))
+    );
+    assert!(composer::mention(&data, A, "@ReviewerExtra text").is_err());
+    assert!(composer::mention(&data, A, "@Researcher self").is_err());
+    assert!(composer::destination(&data, CHAT, "@Claude ").is_err());
+    for node in &mut data.graph.nodes {
+        if node.agent.id == C {
+            node.agent.name = "Редактор тексту".into();
+        }
+    }
+    assert_eq!(
+        composer::mention(&data, A, "@Редактор тексту Зроби коротше")?,
+        Some((C, "Зроби коротше"))
+    );
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(data))));
+    let _ = app.update(Msg::Paste(CHAT, "@".into()));
+    capture(&app, 1320, 840, "mentions")?;
+    let _ = app.update(Msg::Mention(CHAT, "Reviewer".into()));
+    let _ = app.update(Msg::Paste(CHAT, "Check the conclusions.".into()));
+    assert_eq!(
+        composer::prompt(&app.feed.editors[&CHAT]),
+        "@Reviewer Check the conclusions."
+    );
+    // The target composer is still off screen when the handoff starts.
+    engine.save_draft(PEER, "Private notes", None).await?;
+    save_pending(&mut app).await?;
+    assert!(engine.load_draft(CHAT).await?.text.starts_with("@Reviewer"));
+    let task = app.update(Msg::Send(CHAT));
+    let sent = result_of(task).await?;
+    let _ = app.update(sent);
+    assert_eq!(app.selection.split, Some(PEER));
+    assert!(composer::prompt(&app.feed.editors[&CHAT]).is_empty());
+    engine.wait_idle().await;
+    assert!(engine.load_draft(CHAT).await?.text.is_empty());
+    assert_eq!(engine.load_draft(PEER).await?.text, "Private notes");
+    let delivered = engine.list_messages(PEER).await?;
+    assert!(delivered[2].content.contains("interview notes"));
+    assert!(delivered[2].content.ends_with("Check the conclusions."));
+    assert!(matches!(
+        delivered[2].origin,
+        MessageOrigin::Forwarded { .. }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspector_artifacts_lineage_and_same_agent_fork() -> AppResult<()> {
+    use view::InspectorTab::*;
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    let text="Two changes for the pilot.\n\n```rust src/main.rs\nfn main() {\n    println!(\"Привіт 🌍\");\n}\n```\n\n~~~sql\nSELECT 1;\n~~~";
+    let doc="Pilot notes\n\nCheck the database before collecting feedback.\n\n1. Start with a small customer cohort.\n2. Track weekly retention and time to first value.\n3. Request feedback at the end of week two.";
+    e.send_with_attachments(
+        CHAT,
+        text,
+        vec![Attachment {
+            preview: AttachmentPreview {
+                name: "Pilot notes.md".into(),
+                size: doc.len() as u32,
+                thumbnail: None,
+            },
+            body: AttachmentBody::Text(Arc::from(doc)),
+        }],
+    )
+    .await?;
+    e.wait_idle().await;
+    let mut data = Data::load(&e, s).await?;
+    let cut = data.history[&CHAT][3].id;
+    let code = &data.code[&cut];
+    assert_eq!(code.len(), 2);
+    assert_eq!(code[0].0, "rust src/main.rs");
+    assert!(code[0].1.contains("Привіт 🌍"));
+    assert_eq!(&*code[1].1, "SELECT 1;\n");
+    // Use a distinct sample prompt under the echo reply for the inspector preview.
+    let rows = data
+        .history
+        .get_mut(&CHAT)
+        .ok_or_else(|| AppError::NotFound("chat".into()))?;
+    let prompt = Arc::make_mut(&mut rows[2]);
+    prompt.content = "Show me a Rust starter and a database check for this pilot.".into();
+    data.code.remove(&prompt.id);
+    let source = prompt.id;
+    Arc::make_mut(&mut rows[3]).content = text.into();
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(data))));
+    let _ = app.update(Msg::ToggleInspector(CHAT));
+    capture(&app, 1320, 840, "lineage")?;
+    let _ = app.update(Msg::Inspect(CHAT, Artifacts));
+    capture(&app, 1320, 840, "artifacts")?;
+    use artifact::{Content, Input, Source};
+    let at = Point::new(887., 175.);
+    let clicks = gesture(&app, at, at);
+    let [Msg::Artifact(Input::Open(code))] = clicks.as_slice() else {
+        return Err(AppError::NotFound("code preview".into()));
+    };
+    assert_eq!(code.filename(), "main.rs");
+    let _ = app.update(Msg::Artifact(Input::Open(code.clone())));
+    assert!(
+        matches!(app.artifact.as_ref().map(|p|&p.content),Some(Content::Text(code)) if code.contains("Привіт 🌍"))
+    );
+    capture(&app, 1320, 840, "preview-code")?;
+    let _ = app.update(Msg::Close);
+    let at = Point::new(887., 397.);
+    let clicks = gesture(&app, at, at);
+    assert!(
+        matches!(clicks.as_slice(),[Msg::Artifact(Input::Open(Source::File{message,..}))] if *message==source)
+    );
+    let file = Source::File {
+        message: source,
+        ordinal: 0,
+        name: "Pilot notes.md".into(),
+    };
+    let loading = app.update(Msg::Artifact(Input::Open(file.clone())));
+    let _ = app.update(result_of(loading).await?);
+    capture(&app, 1320, 840, "preview-document")?;
+    let at = Point::new(770., 588.);
+    assert!(
+        matches!(gesture(&app,at,at).as_slice(),[Msg::CopyCode(value)] if value.contains("database before"))
+    );
+    let at = Point::new(885., 588.);
+    assert!(
+        matches!(gesture(&app,at,at).as_slice(),[Msg::Artifact(Input::Save(Source::File{message,..}))] if *message==source)
+    );
+    let _ = app.update(Msg::Close);
+    let loading = app.update(Msg::Artifact(Input::Open(file)));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(result_of(loading).await?);
+    assert!(app.artifact.is_none());
+    let missing = Source::File {
+        message: source,
+        ordinal: 1,
+        name: "Legacy.docx".into(),
+    };
+    let loading = app.update(Msg::Artifact(Input::Open(missing.clone())));
+    let _ = app.update(result_of(loading).await?);
+    assert!(matches!(
+        app.artifact.as_ref().map(|p| &p.content),
+        Some(Content::Unavailable(_))
+    ));
+    assert!(missing.bytes(&e).await.is_err());
+    render(&app, 1060, 690)?;
+    let _ = app.update(Msg::Close);
+    let copied = result_of(app.update(Msg::Artifact(Input::CopyFile(source, 0)))).await?;
+    assert!(matches!(copied,Msg::CopyCode(value) if &*value==doc));
+    let task = app.update(Msg::Run(Action::Fork(CHAT, cut, actions::ForkMode::Split)));
+    let reload = app.update(result_of(task).await?);
+    let _ = app.update(result_of(reload).await?);
+    let branch = app
+        .selection
+        .split
+        .ok_or_else(|| AppError::NotFound("split fork".into()))?;
+    assert_ne!(branch, CHAT);
+    assert_eq!(app.feed.data.history[&branch].len(), 4);
+    assert_eq!(app.feed.data.chat(branch).map(|c| c.agent_id), Some(A));
+    let _ = app.update(Msg::Inspect(branch, Lineage));
+    render(&app, 1060, 690)?;
+    let _ = app.update(Msg::ToggleInspector(branch));
+    capture(&app, 1320, 840, "fork")?;
+    let task = app.update(Msg::Run(Action::Fork(
+        CHAT,
+        MessageId(Uuid::from_u128(10)),
+        actions::ForkMode::Open,
+    )));
+    let reload = app.update(result_of(task).await?);
+    let _ = app.update(result_of(reload).await?);
+    assert!(app.selection.split.is_none());
+    let opened = app
+        .selection
+        .chat
+        .ok_or_else(|| AppError::NotFound("opened fork".into()))?;
+    assert_ne!(opened, CHAT);
+    assert_eq!(app.feed.data.history[&opened].len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn documents_and_code_reopen_and_export_without_original_paths() -> AppResult<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("agent_mesh.db");
+    let url = format!("sqlite://{}", db_path.display());
+    let repository = Arc::new(SqliteRepository::connect_and_migrate(&url).await?);
+    let e = MeshOrchestrator::new(repository.clone(), Arc::new(Factory));
+    let ws = e.create_workspace("Local").await?;
+    e.create_agent(&agent(B, ws.id, "Writer", 0.)).await?;
+    let chat = e.create_chat(B, "Export test").await?.id;
+    let original = tempfile::tempdir()?;
+    let word = original.path().join("План.docx");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&word)?);
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .map_err(|_| AppError::Attachment("DOCX"))?;
+    zip.write_all(
+        "<w:document><w:p><w:t>Привіт 🌍 &amp; DOCX</w:t></w:p></w:document>".as_bytes(),
+    )?;
+    drop(zip.finish().map_err(|_| AppError::Attachment("DOCX"))?);
+    let note = original.path().join("notes.md");
+    std::fs::write(&note, "First\r\nРядок\r\n")?;
+    let bmp = original.path().join("picture.bmp");
+    image::RgbImage::new(12, 12)
+        .save(&bmp)
+        .map_err(|_| AppError::Attachment("BMP"))?;
+    let originals = [
+        std::fs::read(&word)?,
+        std::fs::read(&note)?,
+        std::fs::read(&bmp)?,
+    ];
+    let files = vec![
+        attachments::load(&word)?,
+        attachments::load(&note)?,
+        attachments::load(&bmp)?,
+    ];
+    let code = "fn sample() { }\n";
+    e.send_with_attachments(chat, &format!("```rust src/lib.rs\n{code}```"), files)
+        .await?;
+    e.wait_idle().await;
+    let message = e.list_messages(chat).await?[0].id;
+    drop(e);
+    repository.pool().close().await;
+    drop(repository);
+    drop(original);
+    let e = data::connect(dir.path()).await?;
+    let data = Data::load(&e, Selection::default()).await?;
+    assert_eq!(data.attachments[&message].len(), 3);
+    assert_eq!(
+        e.attachment_text(message, 0).await?.as_deref(),
+        Some("Привіт 🌍 & DOCX\n")
+    );
+    assert_eq!(
+        e.attachment_text(message, 1).await?.as_deref(),
+        Some("First\r\nРядок\r\n")
+    );
+    assert!(e
+        .attachment_image(message, 2)
+        .await?
+        .is_some_and(|bytes| bytes.starts_with(b"\x89PNG")));
+    let (label, body) = &data.code[&message][0];
+    let snippet = artifact::Source::Code {
+        label: label.clone(),
+        body: body.clone(),
+    };
+    let out = dir.path().join(snippet.filename());
+    artifact::write_file(&out, &snippet.bytes(&e).await?)?;
+    assert_eq!(std::fs::read_to_string(out)?, code);
+    let fork = e.fork_chat(chat, message).await?;
+    e.delete_chat(chat).await?;
+    assert!(e.attachment_bytes(message, 0).await?.is_none());
+    let copy = e.list_messages(fork.id).await?[0].id;
+    for (i, original) in originals.iter().enumerate() {
+        let source = artifact::Source::File {
+            message: copy,
+            ordinal: i as u32,
+            name: data.attachments[&message][i].name.clone(),
+        };
+        let path = dir.path().join(source.filename());
+        artifact::write_file(&path, &source.bytes(&e).await?)?;
+        assert_eq!(&std::fs::read(path)?, original);
+    }
+    assert_eq!(
+        e.attachment_text(copy, 0).await?.as_deref(),
+        Some("Привіт 🌍 & DOCX\n")
+    );
+    Ok(())
+}
+
+async fn save_pending(app: &mut App) -> AppResult<()> {
+    let msg = result_of(app.update(Msg::SaveDrafts)).await?;
+    assert!(matches!(&msg, Msg::DraftsSaved(errors) if errors.is_empty()));
+    let _ = app.update(msg);
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_drafts_reopen_from_disk_without_the_original_files() -> AppResult<()> {
+    use attachments::{Input, Source};
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("agent_mesh.db").display());
+    let repo = Arc::new(SqliteRepository::connect_and_migrate(&url).await?);
+    let e = MeshOrchestrator::new(repo.clone(), Arc::new(Factory));
+    let ws = e.create_workspace("Studio").await?.id;
+    e.create_agent(&agent(A, ws, "Writer", 0.)).await?;
+    e.create_agent(&agent(B, ws, "Reviewer", 320.)).await?;
+    e.create_edge(A, B, EdgeMode::Manual, None).await?;
+    let left = e.create_chat(A, "Release notes").await?.id;
+    let right = e.create_chat(B, "Design review").await?.id;
+    let selection = Selection {
+        project: Some(ws),
+        agent: Some(A),
+        chat: Some(left),
+        split: Some(right),
+    };
+    let (mut app, _) = App::boot(dir.path().to_owned());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, selection).await?))));
+    let originals = tempfile::tempdir()?;
+    let note = originals.path().join("Зміни.md");
+    std::fs::write(&note, "Текст нотатки\n")?;
+    let picture = originals.path().join("palette.bmp");
+    image::RgbImage::from_fn(96, 72, |x, y| image::Rgb([100, x as u8 * 2, y as u8 * 3]))
+        .save(&picture)
+        .map_err(|_| AppError::Attachment("BMP"))?;
+    let bytes = std::fs::read(&picture)?;
+    let first = "Підготуй опис оновлення.\n";
+    let second = "Перевір контраст кольорів.";
+    let _ = app.update(Msg::Paste(left, first.into()));
+    for (id, path) in [(left, note), (right, picture)] {
+        let task = app.update(Msg::Attach(Input::Begin(Some(id), Source::Drop(path))));
+        let _ = app.update(result_of(task).await?);
+    }
+    drop(originals);
+    // Edit while the first save is in flight, then close before the next timer.
+    let save = app.update(Msg::SaveDrafts);
+    let extra = "Згадай чернетки ✨\n";
+    let _ = app.update(Msg::Paste(left, extra.into()));
+    let _ = app.update(Msg::Paste(right, second.into()));
+    let _ = app.update(Msg::CloseRequested(iced::window::Id::unique()));
+    let flush = app.update(result_of(save).await?);
+    let saved = result_of(flush).await?;
+    assert!(matches!(&saved, Msg::DraftsSaved(errors) if errors.is_empty()));
+    let _ = app.update(saved);
+    drop(app);
+    drop(e);
+    repo.pool().close().await;
+    drop(repo);
+
+    let repo = Arc::new(SqliteRepository::connect_and_migrate(&url).await?);
+    let e = MeshOrchestrator::new(repo, Arc::new(Factory));
+    let (mut app, _) = App::boot(dir.path().to_owned());
+    app.engine = Some(e.clone());
+    app.selection = selection;
+    let load = app.reload();
+    let _ = app.update(result_of(load).await?);
+    assert_eq!(
+        composer::prompt(&app.feed.editors[&left]),
+        format!("{first}{extra}")
+    );
+    assert_eq!(composer::prompt(&app.feed.editors[&right]), second);
+    assert_eq!(
+        app.attachments.drafts[&left].files[0].body.text(),
+        Some("Текст нотатки\n")
+    );
+    let restored = &app.attachments.drafts[&right];
+    assert!(restored.cards[0].image.is_some());
+    assert_eq!(restored.files[0].body.original(), Some(bytes.as_slice()));
+    assert!(app.feed.data.history.values().all(Vec::is_empty));
+    assert_eq!(app.draft_preview(left).as_deref(), Some(first.trim()));
+    assert_eq!(app.draft_preview(right).as_deref(), Some(second));
+    capture(&app, 1320, 840, "drafts")?;
+
+    let refresh = app.reload();
+    let _ = app.update(Msg::Paste(left, "Нова правка".into()));
+    let _ = app.update(result_of(refresh).await?);
+    assert!(composer::prompt(&app.feed.editors[&left]).ends_with("Нова правка"));
+    let sent = result_of(app.update(Msg::Send(right))).await?;
+    assert!(matches!(sent, Msg::Done(Ok(Effect::Sent(..)), ..)));
+    let _ = app.update(sent);
+    e.wait_idle().await;
+    assert!(app.draft_preview(right).is_none());
+    let sent_draft = e.load_draft(right).await?;
+    assert!(sent_draft.files.is_empty() && sent_draft.text.is_empty());
+    let message = e.list_messages(right).await?[0].id;
+    assert_eq!(e.attachment_bytes(message, 0).await?, Some(bytes));
+    assert_eq!(e.load_draft(left).await?.files.len(), 1);
+    let _ = app.update(Msg::Attach(Input::Remove(left, 0)));
+    save_pending(&mut app).await?;
+    let remaining = e.load_draft(left).await?;
+    assert!(remaining.files.is_empty());
+    assert!(remaining.text.ends_with("Нова правка"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_send_overtakes_save_and_keeps_the_next_edit() -> AppResult<()> {
+    let (e, s) = fixture().await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    let _ = app.update(Msg::Paste(CHAT, "Ready".into()));
+    let save = app.update(Msg::SaveDrafts);
+    let send = app.update(Msg::Send(CHAT));
+    let _ = app.update(Msg::Paste(CHAT, " again".into()));
+    let _ = app.update(result_of(send).await?);
+    let _ = app.update(result_of(save).await?);
+    e.wait_idle().await;
+    assert!(e.load_draft(CHAT).await?.text.is_empty());
+    save_pending(&mut app).await?;
+    assert_eq!(e.load_draft(CHAT).await?.text, "Ready again");
+    use iced::widget::text_editor::{Action, Edit};
+    let _ = app.update(Msg::Edit(CHAT, Action::SelectAll));
+    let _ = app.update(Msg::Edit(CHAT, Action::Edit(Edit::Backspace)));
+    save_pending(&mut app).await?;
+    assert!(e.load_draft(CHAT).await?.text.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_files_survive_rejected_send_and_cascade_on_delete() -> AppResult<()> {
+    let (e, s) = fixture().await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    let dir = tempfile::tempdir()?;
+    let png = dir.path().join("photo.png");
+    image::RgbImage::new(8, 8)
+        .save(&png)
+        .map_err(|_| AppError::Attachment("PNG"))?;
+    let task = app.update(Msg::Attach(attachments::Input::Begin(
+        Some(CHAT),
+        attachments::Source::Drop(png),
+    )));
+    let _ = app.update(result_of(task).await?);
+    save_pending(&mut app).await?;
+    let rejected = result_of(app.update(Msg::Send(CHAT))).await?;
+    assert!(matches!(rejected, Msg::Done(Err(_), ..)));
+    let _ = app.update(rejected);
+    assert_eq!(e.load_draft(CHAT).await?.files.len(), 1);
+    assert_eq!(app.attachments.drafts[&CHAT].files.len(), 1);
+    let branch = e.fork_chat(CHAT, MessageId(Uuid::from_u128(10))).await?;
+    assert!(e.load_draft(branch.id).await?.files.is_empty());
+    e.delete_chat(CHAT).await?;
+    e.save_draft(CHAT, "late", None).await?;
+    let deleted = e.load_draft(CHAT).await?;
+    assert!(deleted.files.is_empty() && deleted.text.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sidebar_drafts_include_unopened_chats_and_prefer_live_edits() -> AppResult<()> {
+    use iced::widget::text_editor::{Action, Edit};
+    let (e, mut selection) = fixture().await?;
+    selection.split = None;
+    e.change_chat(PEER, ChatChange::Pin(true)).await?;
+    e.save_draft(PEER, "\n   Перевір   висновки\nДругий рядок", None)
+        .await?;
+    e.save_draft(CHAT, "Попередня версія", None).await?;
+    let file_chat = e.create_chat(A, "Матеріали").await?.id;
+    let file = Attachment {
+        preview: AttachmentPreview {
+            name: "План.md".into(),
+            size: 4,
+            thumbnail: None,
+        },
+        body: AttachmentBody::Text("body".into()),
+    };
+    e.save_draft(file_chat, " \n ", Some(&[file])).await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let data = Data::load(&e, selection).await?;
+    assert_eq!(data.restored.len(), 1);
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(data))));
+    assert!(!app.feed.editors.contains_key(&PEER));
+    assert!(!app.attachments.drafts.contains_key(&file_chat));
+    assert_eq!(app.draft_preview(PEER).as_deref(), Some("Перевір висновки"));
+    assert_eq!(app.draft_preview(file_chat).as_deref(), Some("План.md"));
+    assert_eq!(app.draft_preview(CHAT).as_deref(), Some("Попередня версія"));
+    let _ = app.update(Msg::Edit(CHAT, Action::SelectAll));
+    let _ = app.update(Msg::Edit(CHAT, Action::Edit(Edit::Backspace)));
+    assert!(app.draft_preview(CHAT).is_none());
+    let _ = app.update(Msg::Paste(CHAT, "  \n ".into()));
+    assert!(app.draft_preview(CHAT).is_none());
+    let _ = app.update(Msg::Paste(
+        CHAT,
+        "Додай  приклади для кожного етапу.\nЩе один рядок.".into(),
+    ));
+    assert_eq!(
+        app.draft_preview(CHAT).as_deref(),
+        Some("Додай приклади для кожного етапу.")
+    );
+    capture(&app, 1320, 840, "sidebar-drafts")?;
+    let preview = sidebar_point(157., 161.);
+    assert!(matches!(
+        gesture(&app, preview, preview).as_slice(),
+        [Msg::ChooseChat(PEER)]
+    ));
+    let _ = app.update(Msg::SearchChats(Some("Review".into())));
+    render(&app, 1060, 690)?;
+    Ok(())
+}
+
+#[test]
+fn sidebar_preview_preserves_combined_emoji_and_trims_before_ellipsis() {
+    assert_eq!(drafts::shorten("👩‍💻 Порада", 1), "👩‍💻…");
+    assert_eq!(drafts::shorten("План зустрічі", 5), "План…");
+}
+
+#[tokio::test]
+async fn filter_and_discard_an_unopened_draft_preserves_chat_and_selection() -> AppResult<()> {
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    let foreign = e.create_chat(C, "Матеріали для статті").await?.id;
+    let file = Attachment {
+        preview: AttachmentPreview {
+            name: "План.md".into(),
+            size: 4,
+            thumbnail: None,
+        },
+        body: AttachmentBody::Text("body".into()),
+    };
+    e.save_draft(foreign, "", Some(&[file])).await?;
+    e.change_chat(PEER, ChatChange::Pin(true)).await?;
+    e.save_draft(PEER, "Перевір висновки та запропонуй правки", None)
+        .await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    assert_eq!(app.sidebar_drafts().len(), 2);
+    let filter = Point::new(240., 104.);
+    let click = gesture(&app, filter, filter);
+    assert!(matches!(
+        click.as_slice(),
+        [Msg::ChatFilter(ChatFilter::Drafts)]
+    ));
+    let _ = app.update(click[0].clone());
+    capture(&app, 1320, 840, "draft-filter")?;
+    let peer = Point::new(140., 239.);
+    assert!(matches!(
+        gesture(&app, peer, peer).as_slice(),
+        [Msg::ChooseChat(PEER)]
+    ));
+    let third = Point::new(140., 293.);
+    assert!(gesture(&app, third, third).is_empty());
+    let _ = app.update(Msg::SearchChats(Some("висновки".into())));
+    let result = Point::new(145., 256.);
+    assert!(matches!(
+        gesture(&app, result, result).as_slice(),
+        [Msg::ChooseChat(PEER)]
+    ));
+    let _ = app.update(Msg::SearchChats(None));
+    assert!(app.nav.filter == ChatFilter::Drafts);
+    open_chat_menu(&mut app, Point::new(288., 239.), PEER).await?;
+    capture(&app, 1320, 840, "discard-menu")?;
+    let discard = Point::new(350., 475.);
+    let click = gesture(&app, discard, discard);
+    assert!(matches!(
+        click.as_slice(),
+        [Msg::Open(Dialog::DiscardDraft(PEER))]
+    ));
+    let _ = app.update(click[0].clone());
+    capture(&app, 1060, 690, "discard-confirm")?;
+    let _ = app.update(Msg::Close);
+    assert!(app.draft_preview(PEER).is_some());
+    let _ = app.update(click[0].clone());
+    let done = result_of(app.update(Msg::Save)).await?;
+    assert!(matches!(
+        done,
+        Msg::Done(Ok(Effect::DraftsDiscarded), true, ref ids) if ids.as_ref() == [PEER]
+    ));
+    let reload = app.update(done);
+    assert!(app.draft_preview(PEER).is_none());
+    let _ = app.update(result_of(reload).await?);
+    assert_eq!(app.selection.chat, Some(CHAT));
+    assert!(!app.feed.editors.contains_key(&PEER));
+    assert_eq!(app.sidebar_drafts().len(), 1);
+    assert_eq!(app.draft_preview(foreign).as_deref(), Some("План.md"));
+    assert_eq!(e.list_messages(PEER).await?.len(), 2);
+    assert!(app.feed.data.prefs[&PEER].pinned);
+    assert!(e.load_draft(PEER).await?.text.is_empty());
+    let _ = app.update(Msg::Open(Dialog::DiscardDraft(foreign)));
+    let done = result_of(app.update(Msg::Save)).await?;
+    let _ = app.update(done);
+    assert!(e.load_draft(foreign).await?.files.is_empty());
+    assert!(app.sidebar_drafts().is_empty());
+    assert_eq!(app.selection.chat, Some(CHAT));
+    render(&app, 1060, 690)?;
+    let _ = app.update(Msg::SearchChats(None));
+    assert!(app.nav.filter == ChatFilter::All);
+    Ok(())
+}
+
+#[tokio::test]
+async fn discard_orders_after_inflight_save_and_removes_pending_changes() -> AppResult<()> {
+    let (e, s) = fixture().await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    let _ = app.update(Msg::Paste(CHAT, "First".into()));
+    let _ = app.update(Msg::Paste(PEER, "Keep this".into()));
+    let writing = app.update(Msg::SaveDrafts);
+    let _ = app.update(Msg::Paste(CHAT, " edit".into()));
+    let _ = app.update(Msg::Open(Dialog::DiscardDraft(CHAT)));
+    let delete = app.update(Msg::Save);
+    let _ = app.update(Msg::SaveDrafts);
+    let _ = app.update(result_of(delete).await?);
+    let _ = app.update(result_of(writing).await?);
+    assert!(app.draft_preview(CHAT).is_none());
+    assert!(composer::prompt(&app.feed.editors[&CHAT]).is_empty());
+    assert!(e.load_draft(CHAT).await?.text.is_empty());
+    assert_eq!(e.load_draft(PEER).await?.text, "Keep this");
+    assert_eq!(app.draft_preview(PEER).as_deref(), Some("Keep this"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn select_several_drafts_then_clear_all_across_projects() -> AppResult<()> {
+    use drafts::Scope;
+    let (e, mut s) = fixture().await?;
+    s.split = None;
+    let other = e.create_chat(C, "Матеріали для статті").await?.id;
+    let file = Attachment {
+        preview: AttachmentPreview {
+            name: "План.md".into(),
+            size: 4,
+            thumbnail: None,
+        },
+        body: AttachmentBody::Text("body".into()),
+    };
+    e.save_draft(other, "", Some(&[file])).await?;
+    e.change_chat(PEER, ChatChange::Pin(true)).await?;
+    e.save_draft(PEER, "Перевір висновки", None).await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    let _ = app.update(Msg::ChatFilter(ChatFilter::Drafts));
+    let _ = app.update(Msg::Paste(CHAT, "Підготуй вступ".into()));
+    let writing = app.update(Msg::SaveDrafts);
+    let _ = app.update(Msg::Paste(CHAT, " для статті".into()));
+    let click = |app: &App, x, y| {
+        let p = Point::new(x, y);
+        gesture(app, p, p)
+    };
+    assert!(click(&app, 110., 139.).is_empty());
+    for (y, id) in [(188., other), (293., CHAT)] {
+        let check = click(&app, 78., y);
+        assert!(matches!(check.as_slice(), [Msg::CheckDraft(row, true)] if *row == id));
+        let _ = app.update(check[0].clone());
+    }
+    assert_eq!(app.selection.chat, Some(CHAT));
+    assert_eq!(app.nav.checked_drafts.len(), 2);
+    capture(&app, 1320, 840, "drafts-selected")?;
+    let selected = click(&app, 110., 139.);
+    assert!(matches!(
+        selected.as_slice(),
+        [Msg::ReviewDrafts(Scope::Selected)]
+    ));
+    let _ = app.update(selected[0].clone());
+    assert!(matches!(app.form.as_ref().map(|f| &f.dialog),
+        Some(Dialog::DiscardDrafts(Scope::Selected, ids)) if ids.as_ref() == [other, CHAT]));
+    capture(&app, 1060, 690, "confirm-selected")?;
+    let _ = app.update(Msg::Close);
+    assert_eq!(app.sidebar_drafts().len(), 3);
+    assert_eq!(app.nav.checked_drafts.len(), 2);
+    let _ = app.update(selected[0].clone());
+    let delete = app.update(Msg::Save);
+    let done = result_of(delete).await?;
+    let reload = app.update(done);
+    let _ = app.update(result_of(writing).await?);
+    let _ = app.update(result_of(reload).await?);
+    assert!(app.busy_composers.is_empty());
+    assert!(app.nav.checked_drafts.is_empty());
+    assert!(app.draft_preview(CHAT).is_none());
+    assert!(e.load_draft(CHAT).await?.text.is_empty());
+    assert!(e.load_draft(other).await?.files.is_empty());
+    assert_eq!(app.sidebar_drafts().len(), 1);
+    assert_eq!(e.load_draft(PEER).await?.text, "Перевір висновки");
+    assert_eq!(e.list_messages(CHAT).await?.len(), 2);
+
+    let _ = app.update(Msg::Paste(CHAT, "Знову".into()));
+    let _ = app.update(Msg::SearchChats(Some("висновки".into())));
+    let all = click(&app, 236., 177.);
+    assert!(matches!(all.as_slice(), [Msg::ReviewDrafts(Scope::All)]));
+    let _ = app.update(all[0].clone());
+    assert!(matches!(app.form.as_ref().map(|f| &f.dialog),
+        Some(Dialog::DiscardDrafts(Scope::All, ids)) if ids.len() == 2));
+    capture(&app, 1060, 690, "confirm-all")?;
+    let _ = app.update(Msg::Close);
+    assert_eq!(app.sidebar_drafts().len(), 2);
+    let _ = app.update(all[0].clone());
+    // A new draft outside the confirmed set must survive.
+    e.save_draft(other, "New draft", None).await?;
+    let done = result_of(app.update(Msg::Save)).await?;
+    let reload = app.update(done);
+    let _ = app.update(result_of(reload).await?);
+    assert_eq!(app.sidebar_drafts().len(), 1);
+    assert_eq!(app.draft_preview(other).as_deref(), Some("New draft"));
+    assert!(e.load_draft(PEER).await?.text.is_empty());
+    assert!(app.draft_preview(CHAT).is_none());
+    assert!(app.feed.data.prefs[&PEER].pinned);
+    assert_eq!(app.selection.chat, Some(CHAT));
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_draft_prevents_the_entire_batch_and_retry_clears_both_panes() -> AppResult<()> {
+    let (e, s) = fixture().await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    let _ = app.update(Msg::ChatFilter(ChatFilter::Drafts));
+    for id in [CHAT, PEER] {
+        let _ = app.update(Msg::Paste(id, "unsent".into()));
+        let _ = app.update(Msg::CheckDraft(id, true));
+    }
+    let _ = app.update(Msg::CheckDraft(PEER, false));
+    assert_eq!(app.nav.checked_drafts.len(), 1);
+    save_pending(&mut app).await?;
+    app.attachments.drafts.entry(CHAT).or_default().loading = 1;
+    let _ = app.update(Msg::ReviewDrafts(drafts::Scope::All));
+    let _ = app.update(Msg::Save);
+    assert!(app.notice.is_some());
+    assert!(!app.saving && app.busy_composers.is_empty());
+    assert_eq!(app.sidebar_drafts().len(), 2);
+    let _ = app.update(Msg::Attach(attachments::Input::Loaded(
+        CHAT,
+        Ok(Vec::new()),
+    )));
+    let done = result_of(app.update(Msg::Save)).await?;
+    let _ = app.update(done);
+    assert!(app.sidebar_drafts().is_empty());
+    assert!(app.nav.checked_drafts.is_empty());
+    assert!(e.draft_previews().await?.is_empty());
+    assert_eq!(app.selection.split, Some(PEER));
     Ok(())
 }

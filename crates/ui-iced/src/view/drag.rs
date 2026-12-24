@@ -15,6 +15,10 @@ const STEP: f32 = 9.;
 const LIST: &str = "chat-directory";
 pub(super) const OPTIONS_WIDTH: f32 = 30.;
 
+pub(crate) fn scroll_to_top() -> Task<Msg> {
+    scrollable::snap_to(scrollable::Id::new(LIST), scrollable::RelativeOffset::START)
+}
+
 pub(crate) fn scroll(delta: f32) -> Task<Msg> {
     scrollable::scroll_by(
         scrollable::Id::new(LIST),

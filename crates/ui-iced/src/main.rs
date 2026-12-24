@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod artifact;
 mod attachments;
 mod composer;
 mod data;
+mod drafts;
 mod graph;
 mod import;
 mod limits;
@@ -37,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             size: Size::new(1320., 840.),
             min_size: Some(Size::new(1060., 690.)),
             position: iced::window::Position::Centered,
+            exit_on_close_request: false,
             ..Default::default()
         })
         .antialiasing(true)
@@ -54,13 +57,16 @@ enum Tab {
 }
 #[derive(Clone)]
 enum Msg {
+    CloseRequested(iced::window::Id),
+    SaveDrafts,
+    DraftsSaved(Vec<ChatId>),
     Ready(Result<MeshOrchestrator, String>),
     Retry,
     Loaded(Result<Arc<Data>, String>),
     Event(Option<Event>),
     Tick,
     Import(import::Input),
-    Done(Result<Effect, String>, bool, Option<ChatId>),
+    Done(Result<Effect, String>, bool, Arc<[ChatId]>),
     LoginDone(AgentId, Result<Effect, String>),
     CancelLogin(AgentId),
     Run(Action),
@@ -75,6 +81,9 @@ enum Msg {
     DropChat(ChatId, ChatChange),
     ScrollChats(f32),
     SearchChats(Option<String>),
+    ChatFilter(ChatFilter),
+    CheckDraft(ChatId, bool),
+    ReviewDrafts(drafts::Scope),
     Expand(ChatGroup, bool),
     Manage,
     ChooseGroup(ChatGroup),
@@ -94,11 +103,16 @@ enum Msg {
     Command(palette::Command),
     Filter(mission::Filter),
     GraphPanel(mission::Panel),
+    Artifact(artifact::Input),
     Attach(attachments::Input),
     Viewer(viewer::Input),
     Limits(limits::Input),
     Earlier(ChatId),
     Send(ChatId),
+    ConfirmHandoff(ChatId, MessageId, EdgeId),
+    Mention(ChatId, String),
+    Inspect(ChatId, view::InspectorTab),
+    ToggleInspector(ChatId),
     Copy(Arc<ChatMessage>),
     Open(Dialog),
     Close,
@@ -127,8 +141,17 @@ impl std::fmt::Debug for Msg {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ChatFilter {
+    #[default]
+    All,
+    Drafts,
+}
+
 #[derive(Default)]
 struct Navigation {
+    filter: ChatFilter,
+    checked_drafts: HashSet<ChatId>,
     search: Option<String>,
     expanded: HashMap<ChatGroup, bool>,
     remembered: HashMap<AgentId, ChatId>,
@@ -141,6 +164,7 @@ struct LoginAttempt {
 }
 struct App {
     nav: Navigation,
+    inspector: Option<(ChatId, view::InspectorTab)>,
     mission: mission::Mission,
     palette: Option<palette::Palette>,
     path: PathBuf,
@@ -153,9 +177,12 @@ struct App {
     agent_menu: Option<(AgentId, iced::Rectangle)>,
     attachments: attachments::Attachments,
     viewer: Option<viewer::Viewer>,
+    artifact: Option<artifact::Preview>,
+    exporting: bool,
     limits: limits::Limits,
     history_pages: HashMap<ChatId, usize>,
-    sending: HashSet<ChatId>,
+    busy_composers: HashSet<ChatId>,
+    autosave: drafts::Autosave,
     signing_in: HashMap<AgentId, LoginAttempt>,
     form: Option<Form>,
     picker: Option<import::Picker>,
@@ -182,6 +209,7 @@ impl App {
     fn boot(path: PathBuf) -> (Self, Task<Msg>) {
         let app = Self {
             nav: Navigation::default(),
+            inspector: None,
             mission: Default::default(),
             palette: None,
             path,
@@ -194,9 +222,12 @@ impl App {
             agent_menu: None,
             attachments: Default::default(),
             viewer: None,
+            artifact: None,
+            exporting: false,
             limits: Default::default(),
             history_pages: HashMap::new(),
-            sending: HashSet::new(),
+            busy_composers: HashSet::new(),
+            autosave: Default::default(),
             signing_in: HashMap::new(),
             form: None,
             picker: None,
@@ -219,8 +250,9 @@ impl App {
         )
     }
     fn subscription(&self) -> Subscription<Msg> {
+        let close = iced::window::close_requests().map(Msg::CloseRequested);
         let Some(engine) = &self.engine else {
-            return Subscription::none();
+            return close;
         };
         let events = Subscription::run_with_id(
             "mesh-events",
@@ -233,6 +265,7 @@ impl App {
                 Some((Msg::Event(event), rx))
             }),
         );
+        let events = Subscription::batch([events, close, self.autosave.subscription()]);
         let events = if self.agent_menu.is_some()
             || matches!(
                 self.form.as_ref().map(|f| &f.dialog),
@@ -252,6 +285,8 @@ impl App {
         };
         let events = if self.limits.panel.is_some() {
             Subscription::batch([events, view::limits::subscription()])
+        } else if self.artifact.is_some() {
+            Subscription::batch([events, composer::escape()])
         } else if self.viewer.is_some() {
             Subscription::batch([events, viewer::subscription()])
         } else if self.palette.is_some() {
@@ -284,8 +319,14 @@ impl App {
         }
         self.loading = true;
         let s = self.selection;
+        let editors = self.feed.editors.keys().copied().collect();
         Task::perform(
-            async move { Data::load(&e, s).await.map(Arc::new).map_err(error) },
+            async move {
+                Data::load_except(&e, s, &editors)
+                    .await
+                    .map(Arc::new)
+                    .map_err(error)
+            },
             Msg::Loaded,
         )
     }
@@ -319,18 +360,45 @@ impl App {
             self.signing_in.insert(id, LoginAttempt { stage, handle });
             return task;
         }
-        let chat = if let Action::Send(id, ..) = &action {
-            Some(*id)
-        } else {
-            None
+        let composers: Arc<[ChatId]> = match &action {
+            Action::Send(id, ..) | Action::Handoff(id, ..) => Arc::from([*id]),
+            Action::DiscardDrafts(ids) => {
+                // Reserve the entire batch or none, so a busy chat cannot
+                // leave unrelated editors locked or cause a partial deletion.
+                if ids.iter().any(|id| {
+                    self.busy_composers.contains(id)
+                        || self
+                            .attachments
+                            .drafts
+                            .get(id)
+                            .is_some_and(|d| d.loading > 0)
+                }) {
+                    self.notice = Some((
+                        "Зачекайте, поки завершиться надсилання або завантаження вкладень.".into(),
+                        true,
+                    ));
+                    return Task::none();
+                }
+                self.busy_composers.extend(ids.iter().copied());
+                Arc::clone(ids)
+            }
+            _ => Arc::default(),
         };
         self.notice = None;
         if dialog {
             self.saving = true;
         }
+        let pending = composers
+            .first()
+            .and_then(|_| self.autosave.before_commit());
         Task::perform(
-            async move { action.run(e, path).await.map_err(error) },
-            move |r| Msg::Done(r, dialog, chat),
+            async move {
+                if let Some(write) = pending {
+                    write.await;
+                }
+                action.run(e, path).await.map_err(error)
+            },
+            move |r| Msg::Done(r, dialog, Arc::clone(&composers)),
         )
     }
     fn logs(&mut self) -> Task<Msg> {
@@ -350,9 +418,19 @@ impl App {
         self.reload()
     }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let edited = match &msg {
+            Msg::Edit(id, iced::widget::text_editor::Action::Edit(_))
+            | Msg::Attach(attachments::Input::Remove(id, _)) => Some(*id),
+            _ => None,
+        };
         let task = self.dispatch(msg);
+        if let Some(id) = edited {
+            if self.nav.checked_drafts.contains(&id) && self.draft_preview(id).is_none() {
+                self.nav.checked_drafts.remove(&id);
+            }
+        }
         self.mission.mark_visible(self.tab, self.selection);
-        task
+        self.finish_close(task)
     }
 
     fn dispatch(&mut self, msg: Msg) -> Task<Msg> {
@@ -363,11 +441,15 @@ impl App {
             self.agent_menu = None;
         }
         match msg {
+            Msg::CloseRequested(id) => self.autosave.close(id),
+            Msg::SaveDrafts => return self.save_drafts(),
+            Msg::DraftsSaved(failed) => self.drafts_saved(failed),
             Msg::Ready(Ok(e)) => {
                 self.engine = Some(e);
                 return self.reload();
             }
             Msg::Retry => {
+                self.autosave.retry();
                 self.notice = None;
                 return if self.engine.is_some() {
                     self.reload()
@@ -416,8 +498,21 @@ impl App {
                             menu.refresh(&data);
                         }
                         self.selection = data.selection;
+                        if let Some((id, tab)) = self.inspector {
+                            if self.selection.split != Some(id) {
+                                self.inspector = self.selection.chat.map(|id| (id, tab));
+                            }
+                        }
                         self.graph.sync(&data);
-                        self.feed.replace(Arc::unwrap_or_clone(data));
+                        let mut data = Arc::unwrap_or_clone(data);
+                        self.restore_drafts(&mut data);
+                        self.feed.replace(data);
+                        if !self.nav.checked_drafts.is_empty() {
+                            let current = self.sidebar_drafts();
+                            self.nav
+                                .checked_drafts
+                                .retain(|id| current.contains_key(id));
+                        }
                         return limits;
                     }
                     Err(e) => self.notice = Some((e, true)),
@@ -488,11 +583,11 @@ impl App {
                 } else {
                     Task::none()
                 };
-                return Task::batch([self.update(Msg::Done(result, false, None)), usage]);
+                return Task::batch([self.update(Msg::Done(result, false, Arc::default())), usage]);
             }
-            Msg::Done(result, dialog, chat) => {
-                if let Some(id) = chat {
-                    self.sending.remove(&id);
+            Msg::Done(result, dialog, composers) => {
+                for id in composers.iter() {
+                    self.busy_composers.remove(id);
                 }
                 if dialog {
                     self.saving = false;
@@ -504,11 +599,19 @@ impl App {
                     Err(e) => self.notice = Some((e, true)),
                     Ok(Effect::Select(s)) => return self.select(s),
                     Ok(Effect::Notice(n)) => self.notice = Some((n, false)),
-                    Ok(Effect::Sent(id, old)) => {
-                        self.attachments.drafts.remove(&id);
-                        if let Some(editor) = self.feed.editors.get_mut(&id) {
-                            if composer::prompt(editor) == old {
-                                *editor = Default::default();
+                    Ok(Effect::DraftsDiscarded) => {
+                        for &id in composers.iter() {
+                            self.clear_draft(id, None);
+                        }
+                    }
+                    Ok(Effect::Sent(id, old, target)) => {
+                        self.clear_draft(id, Some(&old));
+                        if let Some(chat) = target {
+                            if self.tab == Tab::Chats
+                                && self.selection.chat == Some(id)
+                                && self.selection.split.is_none()
+                            {
+                                self.selection.split = Some(chat);
                             }
                         }
                     }
@@ -551,12 +654,44 @@ impl App {
             Msg::GraphPanel(panel) => self.mission.panel = panel,
             Msg::FindChats => {
                 self.tab = Tab::Chats;
+                if self.selection.split.is_some() {
+                    self.inspector = None;
+                }
                 self.nav.search.get_or_insert_with(String::new);
                 return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
                     composer::SEARCH,
                 ));
             }
+            Msg::SearchChats(None)
+                if self.nav.search.is_none() && self.nav.filter == ChatFilter::Drafts =>
+            {
+                return self.dispatch(Msg::ChatFilter(ChatFilter::All));
+            }
             Msg::SearchChats(q) => self.nav.search = q,
+            Msg::CheckDraft(id, checked) => {
+                if checked
+                    && self.nav.filter == ChatFilter::Drafts
+                    && self.draft_preview(id).is_some()
+                {
+                    self.nav.checked_drafts.insert(id);
+                } else {
+                    self.nav.checked_drafts.remove(&id);
+                }
+            }
+            Msg::ReviewDrafts(scope) => {
+                if self.nav.filter == ChatFilter::Drafts {
+                    if let Some(dialog) = self.review_drafts(scope) {
+                        return self.dispatch(Msg::Open(dialog));
+                    }
+                }
+            }
+            Msg::ChatFilter(filter) => {
+                if filter == ChatFilter::All {
+                    self.nav.checked_drafts.clear();
+                }
+                self.nav.filter = filter;
+                return view::drag::scroll_to_top();
+            }
             Msg::AgentOptions(id, anchor) => {
                 return iced::widget::container::visible_bounds(anchor)
                     .map(move |b| b.map_or(Msg::Close, |bounds| Msg::ShowAgent(id, bounds)));
@@ -567,7 +702,12 @@ impl App {
                     done.expanded = !done.expanded;
                 }
             }
-            Msg::CopyCode(code) => return iced::clipboard::write(code.to_string()),
+            Msg::CopyCode(code) => {
+                if let Some(p) = &mut self.artifact {
+                    p.status = Some(("Copied".into(), false));
+                }
+                return iced::clipboard::write(code.to_string());
+            }
             Msg::Options(id, anchor) => {
                 return iced::widget::container::visible_bounds(anchor).map(move |bounds| {
                     bounds.map_or(Msg::Close, |b| Msg::Open(Dialog::Organize(id, b)))
@@ -606,6 +746,9 @@ impl App {
                 self.nav.expanded.insert(key, opened);
             }
             Msg::Manage => {
+                if self.selection.split.is_some() {
+                    self.inspector = None;
+                }
                 self.nav.manage = self.tab != Tab::Chats || !self.nav.manage;
                 self.tab = Tab::Chats;
             }
@@ -661,6 +804,9 @@ impl App {
             }
             Msg::Edit(id, action) => {
                 if let Some(editor) = self.feed.editors.get_mut(&id) {
+                    if matches!(action, iced::widget::text_editor::Action::Edit(_)) {
+                        self.autosave.text(id);
+                    }
                     editor.perform(action);
                 }
             }
@@ -678,9 +824,31 @@ impl App {
                 return self.update(Msg::Edit(id, Action::Edit(Edit::Paste(Arc::new(s)))));
             }
             Msg::Limits(input) => return self.limits_update(input),
+            Msg::Artifact(input) => return self.artifact_update(input),
             Msg::Viewer(input) => return self.viewer_update(input),
             Msg::Attach(input) => return self.attach(input),
-            Msg::Send(id) => {
+            Msg::ToggleInspector(id) => {
+                self.inspector = match self.inspector {
+                    Some((current, _)) if current == id => None,
+                    Some((_, tab)) => Some((id, tab)),
+                    None => Some((id, view::InspectorTab::Lineage)),
+                }
+            }
+            Msg::Inspect(id, tab) => self.inspector = Some((id, tab)),
+            Msg::Mention(id, name) => {
+                if let Some(editor) = self.feed.editors.get_mut(&id) {
+                    use iced::widget::text_editor::{Action, Edit};
+                    self.autosave.text(id);
+                    editor.perform(Action::SelectAll);
+                    editor.perform(Action::Edit(Edit::Paste(Arc::new(format!("@{name} ")))));
+                    use iced::advanced::widget::{operate, operation};
+                    return operate(operation::scope(
+                        composer::editor_id(id).into(),
+                        operation::focusable::focus_next(),
+                    ));
+                }
+            }
+            Msg::Send(id) | Msg::ConfirmHandoff(id, ..) => {
                 let prompt = self
                     .feed
                     .editors
@@ -693,9 +861,23 @@ impl App {
                     && !draft.is_some_and(|d| d.loading > 0)
                     && !self.nav.saving_models.contains(&id)
                     && !self.feed.data.active(id)
-                    && self.sending.insert(id)
+                    && self.busy_composers.insert(id)
                 {
-                    return self.run(Action::Send(id, prompt, files.to_vec()), false);
+                    let action = match composer::destination(&self.feed.data, id, &prompt) {
+                        Ok(Some(mut transfer)) => {
+                            if let Msg::ConfirmHandoff(_, source, edge) = msg {
+                                transfer.approval = Some((source, edge));
+                            }
+                            Action::Handoff(id, prompt, files.to_vec(), transfer)
+                        }
+                        Ok(None) => Action::Send(id, prompt, files.to_vec()),
+                        Err(e) => {
+                            self.busy_composers.remove(&id);
+                            self.notice = Some((error(e), true));
+                            return Task::none();
+                        }
+                    };
+                    return self.run(action, false);
                 }
             }
             Msg::Copy(m) => return iced::clipboard::write(m.content.to_owned()),
@@ -703,6 +885,7 @@ impl App {
                 self.form = Some(Form::new(d, &self.feed.data));
                 self.notice = None;
             }
+            Msg::Close if self.artifact.is_some() => self.artifact = None,
             Msg::Close if self.picker.is_some() => return self.import_update(import::Input::Close),
             Msg::Close => {
                 if !self.saving {

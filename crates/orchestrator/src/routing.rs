@@ -131,6 +131,122 @@ impl MeshOrchestrator {
         Ok(result)
     }
 
+    /// Explicit composer delivery. Never silently queue an instruction behind
+    /// another run, or substitute a different answer for an approved one.
+    pub async fn handoff(
+        &self,
+        source_chat: ChatId,
+        target: AgentId,
+        target_chat: Option<ChatId>,
+        instruction: &str,
+        files: Vec<core_domain::Attachment>,
+        approved: Option<(MessageId, EdgeId)>,
+    ) -> AppResult<ChatId> {
+        crate::validate_text(instruction)?;
+        core_domain::validate_attachments(&files)?;
+        let mut state = self.state.lock().await;
+        if state.active.contains_key(&source_chat) {
+            return Err(busy());
+        }
+        let source = self.get_chat(source_chat).await?.agent_id;
+        let answer = self
+            .repo
+            .latest_assistant(source_chat)
+            .await?
+            .ok_or_else(|| {
+                AppError::Validation("Wait for an assistant reply before handing off.".into())
+            })?;
+        let agent = self.get_agent(target).await?;
+        let destination = match target_chat {
+            Some(id) => Some(self.get_chat(id).await?),
+            None => self.repo.latest_chat(target).await?,
+        };
+        if let Some(chat) = &destination {
+            if chat.agent_id != target {
+                return Err(AppError::Graph("incorrect destination agent".into()));
+            }
+            if state.active.contains_key(&chat.id) {
+                return Err(busy());
+            }
+        }
+        let existing = self
+            .repo
+            .list_outgoing_edges(source)
+            .await?
+            .into_iter()
+            .find(|e| e.target_agent_id == target);
+        let edge = match existing {
+            Some(edge) => edge,
+            None if approved.is_none() => {
+                self.create_edge_locked(source, target, EdgeMode::Manual, None)
+                    .await?
+            }
+            None => return Err(AppError::Graph("approval route changed".into())),
+        };
+        let key = (answer.id, edge.id);
+        if self.repo.delivery_exists(answer.id, edge.id).await? {
+            return Err(AppError::Validation(
+                "This reply was already sent to that agent.".into(),
+            ));
+        }
+        let approval = if edge.mode == EdgeMode::RequireApproval {
+            if approved != Some(key) {
+                return Err(AppError::Validation(
+                    "Approve this handoff before sending.".into(),
+                ));
+            }
+            Some(
+                state
+                    .pending
+                    .get(&key)
+                    .map(|(p, _)| *p)
+                    .ok_or_else(|| AppError::NotFound("pending approval".into()))?,
+            )
+        } else if approved.is_some() {
+            return Err(AppError::Graph("approval route changed".into()));
+        } else {
+            None
+        };
+        let chat = match destination {
+            Some(chat) => chat,
+            None => self.new_chat(target, &agent.name).await?,
+        };
+        let id = chat.id;
+        let name = self.get_agent(source).await?.name;
+        let prompt = format!(
+            "Context from {name}:\n{}\n\nInstruction:\n{}",
+            answer.content,
+            instruction.trim()
+        );
+        let origin = MessageOrigin::Forwarded {
+            source_message_id: answer.id,
+            source_edge_id: edge.id,
+        };
+        let hop = approval.map_or(1, |p| p.hop.saturating_add(1));
+        self.start(
+            &mut state,
+            agent,
+            chat,
+            crate::runs::UserInput {
+                composer: Some(source_chat),
+                prompt,
+                files,
+            },
+            origin,
+            hop,
+        )
+        .await?
+        .ok_or_else(|| AppError::Validation("This reply has already been delivered.".into()))?;
+        if let Some(approval) = approval {
+            state.pending.remove(&key);
+            self.emit(Event::PendingApprovalResolved {
+                approval,
+                decision: ApprovalDecision::Approved,
+            });
+        }
+        Ok(id)
+    }
+
     pub async fn forward_message(
         &self,
         source_message_id: MessageId,
@@ -326,6 +442,7 @@ impl MeshOrchestrator {
             target,
             chat,
             crate::runs::UserInput {
+                composer: None,
                 prompt,
                 files: Vec::new(),
             },

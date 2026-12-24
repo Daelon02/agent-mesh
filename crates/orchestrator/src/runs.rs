@@ -3,9 +3,8 @@ use crate::{
     OrchestratorEvent as Event, State,
 };
 use core_domain::{
-    validate_attachments, AgentConfig, AgentId, AppError, AppResult, Attachment, AttachmentBody,
-    AttachmentPreview, ChatId, ChatMessage, ChatThread, MessageId, MessageOrigin, MessageRole,
-    RunId, RunState,
+    validate_attachments, AgentConfig, AgentId, AppError, AppResult, Attachment, AttachmentPreview,
+    ChatId, ChatMessage, ChatThread, MessageId, MessageOrigin, MessageRole, RunId, RunState,
 };
 use providers::{AgentProvider, CancellationToken, ChatRequest, StreamChunk, StreamOutput};
 use std::{sync::Arc, time::Duration};
@@ -17,6 +16,7 @@ const CHANNEL_SIZE: usize = 32;
 const CANCEL_GRACE: Duration = Duration::from_secs(20);
 
 pub(super) struct UserInput {
+    pub composer: Option<ChatId>,
     pub prompt: String,
     pub files: Vec<Attachment>,
 }
@@ -35,6 +35,22 @@ impl MeshOrchestrator {
     pub async fn send_user_message(&self, chat_id: ChatId, prompt: &str) -> AppResult<RunId> {
         self.send_with_attachments(chat_id, prompt, Vec::new())
             .await
+    }
+
+    pub async fn attachment_text(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<String>> {
+        self.repo.attachment_text(message, ordinal).await
+    }
+
+    pub async fn attachment_bytes(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<Vec<u8>>> {
+        self.repo.attachment_bytes(message, ordinal).await
     }
 
     pub async fn attachment_image(
@@ -70,6 +86,7 @@ impl MeshOrchestrator {
             agent,
             chat,
             UserInput {
+                composer: Some(chat_id),
                 prompt: prompt.into(),
                 files,
             },
@@ -118,12 +135,7 @@ impl MeshOrchestrator {
             ));
         }
         let provider = self.provider(&agent)?;
-        if !provider.supports_images()
-            && user
-                .files
-                .iter()
-                .any(|f| !matches!(f.body, AttachmentBody::Text(_)))
-        {
+        if !provider.supports_images() && user.files.iter().any(|f| f.body.image().is_some()) {
             return Err(AppError::Validation("This desktop connection accepts text and documents only. Choose an image-capable connection to send pictures.".into()));
         }
         let records: Vec<_> = user
@@ -132,6 +144,8 @@ impl MeshOrchestrator {
             .map(|file| storage::AttachmentRecord {
                 preview: &file.preview,
                 image: file.body.image().map(AsRef::as_ref),
+                text: file.body.text(),
+                original: file.body.original(),
             })
             .collect();
         let input = ChatMessage {
@@ -143,7 +157,11 @@ impl MeshOrchestrator {
             origin,
             created_at: now_ms()?,
         };
-        if !self.repo.insert_with_attachments(&input, &records).await? {
+        if !self
+            .repo
+            .commit_input(&input, &records, user.composer)
+            .await?
+        {
             return Ok(None);
         }
 

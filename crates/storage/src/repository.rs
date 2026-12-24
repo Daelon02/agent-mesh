@@ -1,15 +1,17 @@
 use async_trait::async_trait;
 use core_domain::{
-    AgentConfig, AgentEdge, AgentId, AppResult, AttachmentPreview, AuthChannel, ChatChange,
-    ChatGroup, ChatId, ChatMessage, ChatPreferences, ChatThread, EdgeId, MessageId,
-    ModelDescriptor, ModelId, NodeId, NodeTarget, ProviderKind, RemoteNodeConfig, SidebarProject,
-    Workspace, WorkspaceId,
+    AgentConfig, AgentEdge, AgentId, AppResult, Attachment, AttachmentPreview, AuthChannel,
+    ChatChange, ChatDraft, ChatGroup, ChatId, ChatMessage, ChatPreferences, ChatThread, EdgeId,
+    MessageId, ModelDescriptor, ModelId, NodeId, NodeTarget, ProviderKind, RemoteNodeConfig,
+    SidebarProject, Workspace, WorkspaceId,
 };
 
 /// Borrowed parts of a message attachment allowed in local history.
 pub struct AttachmentRecord<'a> {
     pub preview: &'a AttachmentPreview,
     pub image: Option<&'a [u8]>,
+    pub text: Option<&'a str>,
+    pub original: Option<&'a [u8]>,
 }
 
 /// Both ends of a persisted delivery, independent of subsequent edge edits.
@@ -59,6 +61,14 @@ pub trait MeshRepository: Send + Sync {
         now: i64,
     ) -> AppResult<crate::history::ImportResult>;
     async fn imported_message_count(&self, chat: ChatId) -> AppResult<usize>;
+    /// Atomically snapshot the source through the selected message, inclusive.
+    async fn fork_chat(
+        &self,
+        source: ChatId,
+        through: MessageId,
+        branch: &ChatThread,
+    ) -> AppResult<()>;
+    async fn latest_assistant(&self, chat: ChatId) -> AppResult<Option<ChatMessage>>;
     async fn create_chat(&self, value: &ChatThread) -> AppResult<()>;
     async fn get_chat(&self, id: ChatId) -> AppResult<ChatThread>;
     /// All sidebar metadata, newest activity first. Includes no message bodies.
@@ -86,6 +96,8 @@ pub trait MeshRepository: Send + Sync {
             .map(|preview| AttachmentRecord {
                 preview,
                 image: None,
+                text: None,
+                original: None,
             })
             .collect();
         self.insert_with_attachments(value, &records).await
@@ -94,7 +106,34 @@ pub trait MeshRepository: Send + Sync {
         &self,
         value: &ChatMessage,
         records: &[AttachmentRecord<'_>],
+    ) -> AppResult<bool> {
+        self.commit_input(value, records, None).await
+    }
+    /// Consume the originating composer only if the message was inserted.
+    async fn commit_input(
+        &self,
+        value: &ChatMessage,
+        records: &[AttachmentRecord<'_>],
+        composer: Option<ChatId>,
     ) -> AppResult<bool>;
+    /// Bounded excerpts for the chat directory. No attachment bodies or thumbnails.
+    async fn draft_previews(&self) -> AppResult<Vec<(ChatId, String)>>;
+    /// Clear exactly the confirmed drafts and their attachments in a single transaction.
+    async fn discard_drafts(&self, chats: &[ChatId]) -> AppResult<()>;
+    async fn load_draft(&self, chat: ChatId) -> AppResult<ChatDraft>;
+    /// None preserves stored files on text edits. Some(&[]) removes them.
+    async fn save_draft(
+        &self,
+        chat: ChatId,
+        text: &str,
+        files: Option<&[Attachment]>,
+    ) -> AppResult<()>;
+    async fn attachment_text(&self, message: MessageId, ordinal: u32) -> AppResult<Option<String>>;
+    async fn attachment_bytes(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<Vec<u8>>>;
     async fn attachment_image(
         &self,
         message: MessageId,

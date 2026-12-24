@@ -183,7 +183,10 @@ impl App {
             let choices = d
                 .chats
                 .iter()
-                .filter(|c| peers.contains(&c.agent_id))
+                .filter(|c| {
+                    Some(c.id) != d.selection.chat
+                        && (peers.contains(&c.agent_id) || Some(c.agent_id) == d.selection.agent)
+                })
                 .map(|c| Choice(c.id, short(&c.title, 22)))
                 .collect();
             container(rail::chooser(
@@ -273,7 +276,25 @@ impl App {
         if !second {
             bar = bar.push(self.split_button(d, id));
         }
-        let anchor = container::Id::new(format!("agent-menu-{id}"));
+        if let Some(chat) = chat {
+            let active = self.inspector.is_some_and(|(current, _)| current == chat);
+            let fg = if active { ACCENT } else { MUTED };
+            let mut label = row![icon(Icon::Inspector, fg)].align_y(Center).spacing(5);
+            if !split && !active {
+                label = label.push(text("Inspector").size(13));
+            }
+            bar = bar.push(rail::tip(
+                button(label)
+                    .on_press(Msg::ToggleInspector(chat))
+                    .padding(5)
+                    .style(move |_, st| {
+                        btn(if active { RAISED } else { Color::TRANSPARENT }, fg, st)
+                    })
+                    .into(),
+                "Inspector",
+            ));
+        }
+        let anchor = container::Id::new(format!("agent-menu-{id}-{second}"));
         bar = bar.push(
             container(rail::more_button(
                 "Agent menu",

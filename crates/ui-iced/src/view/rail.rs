@@ -15,6 +15,7 @@ pub(super) enum Icon {
     Graph,
     Logs,
     Split,
+    Inspector,
     Import,
     Chat,
     Folder,
@@ -148,6 +149,11 @@ impl canvas::Program<Msg> for Glyph {
                 line(&[(5., 7.), (9., 11.), (13., 7.)]);
                 line(&[(2.5, 11.), (2.5, 15.), (15.5, 15.), (15.5, 11.)]);
             }
+            Inspector => {
+                line(&[(2., 3.), (16., 3.), (16., 15.), (2., 15.), (2., 3.)]);
+                line(&[(11., 3.), (11., 15.)]);
+                line(&[(13.5, 6.), (13.5, 9.)]);
+            }
             Split => {
                 line(&[(2., 3.), (16., 3.), (16., 15.), (2., 15.), (2., 3.)]);
                 line(&[(9., 3.), (9., 15.)]);
@@ -274,11 +280,12 @@ fn options(id: ChatId, slot: &'static str) -> Ui<'static> {
     .into()
 }
 fn chat_row(
-    mission: &mission::Mission,
+    app: &App,
     data: &Data,
     i: usize,
     pinned: bool,
     slot: &'static str,
+    draft: Option<&str>,
 ) -> Ui<'static> {
     let indent = if slot == "group" { 15 } else { 0 };
     let c = &data.chats[i];
@@ -286,7 +293,7 @@ fn chat_row(
     let model = data.model(c.id).map_or("Default", |m| &m.0);
     let agent = data.agent(c.agent_id);
     let ai = agent.map_or("", |a| provider(a.provider_kind));
-    let details = format!("{}  ·  {}  ·  {}", data.name(c.agent_id), ai, model);
+    let mut details = format!("{}  ·  {}  ·  {}", data.name(c.agent_id), ai, model);
     let color = if data.active(c.id) {
         ACCENT
     } else if selected {
@@ -298,34 +305,66 @@ fn chat_row(
     if indent > 0 {
         label = label.push(iced::widget::Space::with_width(indent));
     }
-    label = label
-        .push(icon(if pinned { Icon::Pin } else { Icon::Chat }, color))
-        .push(
-            text(short(&c.title, if indent == 0 { 25 } else { 23 }))
-                .size(14)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .width(Fill)
-                .shaping(iced::widget::text::Shaping::Advanced),
-        );
-    if let Some((_, outcome)) = mission.unread.get(&c.id) {
+    let line = |value: String, size: u16| {
+        text(value)
+            .size(size)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .width(Fill)
+            .shaping(iced::widget::text::Shaping::Advanced)
+    };
+    let title = line(short(&c.title, if indent == 0 { 25 } else { 23 }), 14);
+    let selecting = app.nav.filter == ChatFilter::Drafts;
+    if !selecting || pinned {
+        label = label.push(icon(if pinned { Icon::Pin } else { Icon::Chat }, color));
+    }
+    label = label.push(title);
+    if let Some((_, outcome)) = app.mission.unread.get(&c.id) {
         let color = match outcome {
             mission::Outcome::Completed(_) => ACCENT,
             mission::Outcome::Failed(_) => RED,
         };
         label = label.push(inbox::dot(color));
     }
-    let open = button(label)
+    let mut body = column![label].width(Fill).spacing(3);
+    if let Some(preview) = draft {
+        details.push_str(&format!("\nЧернетка · {preview}"));
+        let badge = text("Чернетка").size(12).color(AMBER).font(Font {
+            weight: iced::font::Weight::Semibold,
+            ..Font::DEFAULT
+        });
+        let snippet = line(
+            drafts::shorten(preview, if indent == 0 && !selecting { 18 } else { 15 }),
+            12,
+        )
+        .color(DIM);
+        let detail = row![badge, container(snippet).width(Fill).height(16).clip(true)]
+            .padding(iced::Padding::default().left(if indent == 0 { 0 } else { indent + 9 }))
+            .spacing(6)
+            .align_y(Center);
+        body = body.push(detail);
+    }
+    let open = button(body)
         .padding([7, 9])
         .width(Fill)
         .clip(true)
         .style(move |_, st| btn(Color::TRANSPARENT, if selected { TEXT } else { LABEL }, st))
         .on_press(Msg::ChooseChat(c.id));
+    let id = c.id;
+    let mut entry = row![].align_y(Center);
+    if selecting {
+        let check = iced::widget::checkbox("", app.nav.checked_drafts.contains(&id))
+            .size(16)
+            .spacing(0)
+            .on_toggle(move |value| Msg::CheckDraft(id, value));
+        entry = entry.push(container(check).padding(iced::Padding::default().left(8)));
+    }
     container(
-        row![
-            tip(open.into(), format!("{}\n{}", short(&c.title, 60), details)),
-            options(c.id, slot)
-        ]
-        .align_y(Center),
+        entry
+            .push(tip(
+                open.into(),
+                format!("{}\n{}", short(&c.title, 60), details),
+            ))
+            .push(options(id, slot)),
     )
     .width(Fill)
     .style(move |_| surface(if selected { ON } else { Color::TRANSPARENT }, 9.))
@@ -338,6 +377,57 @@ fn heading(label: &str) -> Ui<'static> {
     }))
     .padding([7, 9])
     .into()
+}
+
+fn filter_tabs(active: ChatFilter, count: usize) -> Ui<'static> {
+    let tab = |filter, label: &'static str| {
+        let selected = active == filter;
+        let color = if selected { TEXT } else { MUTED };
+        let mut content = row![text(label).size(13).color(color)]
+            .spacing(6)
+            .align_y(Center);
+        if filter == ChatFilter::Drafts {
+            content = content.push(text(count.to_string()).size(12).color(if count > 0 {
+                AMBER
+            } else {
+                MUTED
+            }));
+        }
+        button(container(content).center_x(Fill))
+            .padding([5, 4])
+            .height(28)
+            .width(Fill)
+            .style(move |_, status| {
+                btn(
+                    if selected { ON } else { Color::TRANSPARENT },
+                    color,
+                    status,
+                )
+            })
+            .on_press(Msg::ChatFilter(filter))
+    };
+    row![
+        tab(ChatFilter::All, "Усі чати"),
+        tab(ChatFilter::Drafts, "Чернетки")
+    ]
+    .spacing(4)
+    .into()
+}
+
+fn draft_actions(count: usize) -> Ui<'static> {
+    let remove = button(container(text(format!("Видалити ({count})")).size(13)).center_x(Fill))
+        .width(Fill)
+        .height(28)
+        .padding([5, 2])
+        .style(move |_, state| btn(PANEL, if count == 0 { MUTED } else { AMBER }, state))
+        .on_press_maybe((count > 0).then_some(Msg::ReviewDrafts(drafts::Scope::Selected)));
+    let all = button(container(text("Очистити всі").size(13)).center_x(Fill))
+        .width(Fill)
+        .height(28)
+        .padding([5, 2])
+        .style(|_, state| btn(Color::TRANSPARENT, RED, state))
+        .on_press(Msg::ReviewDrafts(drafts::Scope::All));
+    row![remove, all].spacing(4).into()
 }
 
 impl App {
@@ -433,7 +523,24 @@ impl App {
                 Msg::Import(import::Input::Open(id)),
             ));
         }
-        header = header.push(agents);
+        let drafts = self.sidebar_drafts();
+        let drafts_only = self.nav.filter == ChatFilter::Drafts;
+        header = header
+            .push(agents)
+            .push(filter_tabs(self.nav.filter, drafts.len()));
+        if drafts_only && !drafts.is_empty() {
+            header = header.push(draft_actions(self.nav.checked_drafts.len()));
+        }
+        let chat_item = |i: usize, pinned, slot| {
+            chat_row(
+                self,
+                d,
+                i,
+                pinned,
+                slot,
+                drafts.get(&d.chats[i].id).map(String::as_str),
+            )
+        };
         let mut list = Directory::new();
         let q = self
             .nav
@@ -442,31 +549,42 @@ impl App {
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        if !q.is_empty() {
-            list = list.push(Row::Plain, heading("Search results"));
+        if drafts_only || !q.is_empty() {
+            if !q.is_empty() {
+                list = list.push(Row::Plain, heading("Search results"));
+            }
             let mut count = 0;
+            // Use the flat directory so a pinned project chat occurs only once.
             for (i, c) in d.chats.iter().enumerate() {
+                let preview = drafts.get(&c.id);
+                if drafts_only && preview.is_none() {
+                    continue;
+                }
                 let ai = d
                     .agent(c.agent_id)
                     .map_or("", |a| provider(a.provider_kind));
-                if [
-                    c.title.as_str(),
-                    d.name(c.agent_id),
-                    ai,
-                    d.model(c.id).map_or("", |m| &m.0),
-                ]
-                .iter()
-                .any(|s| s.to_lowercase().contains(&q))
+                if q.is_empty()
+                    || [
+                        c.title.as_str(),
+                        d.name(c.agent_id),
+                        ai,
+                        d.model(c.id).map_or("", |m| &m.0),
+                        preview.map_or("", String::as_str),
+                    ]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&q))
                 {
                     count += 1;
-                    list = list.push(
-                        Row::Plain,
-                        chat_row(&self.mission, d, i, d.prefs[&c.id].pinned, "search"),
-                    );
+                    list = list.push(Row::Plain, chat_item(i, d.prefs[&c.id].pinned, "search"));
                 }
             }
             if count == 0 {
-                list = list.push(Row::Plain, heading("No matching chats"));
+                let empty = match (drafts_only, drafts.is_empty()) {
+                    (true, true) => "Немає чернеток",
+                    (true, false) => "Чернеток за запитом не знайдено",
+                    _ => "No matching chats",
+                };
+                list = list.push(Row::Plain, heading(empty));
             }
         } else {
             for pinned in [true, false] {
@@ -476,10 +594,7 @@ impl App {
                     }
                     list = list.push(Row::Pinned, container(heading("Pinned")).width(Fill));
                     for &i in &d.pinned {
-                        list = list.push(
-                            Row::Pin(d.chats[i].id),
-                            chat_row(&self.mission, d, i, true, "pinned"),
-                        );
+                        list = list.push(Row::Pin(d.chats[i].id), chat_item(i, true, "pinned"));
                     }
                 } else {
                     list = list.push(
@@ -544,7 +659,7 @@ impl App {
                         for &i in &group.rows {
                             list = list.push(
                                 Row::Chat(d.chats[i].id, group.key.clone()),
-                                chat_row(&self.mission, d, i, false, "group"),
+                                chat_item(i, false, "group"),
                             );
                         }
                     }

@@ -31,6 +31,37 @@ fn flush(blocks: &mut Vec<Block>, paragraph: &mut Paragraph) {
     }
 }
 
+fn read_code<'a>(
+    kind: CodeBlockKind<'a>,
+    events: &mut impl Iterator<Item = Event<'a>>,
+) -> (String, String) {
+    let language = match kind {
+        CodeBlockKind::Fenced(info) if !info.trim().is_empty() => info.trim().to_owned(),
+        _ => "Code".into(),
+    };
+    let mut body = String::new();
+    for part in events {
+        match part {
+            Event::Text(text) => body.push_str(&text),
+            Event::End(TagEnd::CodeBlock) => break,
+            _ => {}
+        }
+    }
+    (language, body)
+}
+
+pub(crate) fn code_blocks(input: &str) -> Vec<(String, Arc<str>)> {
+    let mut blocks = Vec::new();
+    let mut events = Parser::new(input);
+    while let Some(event) = events.next() {
+        if let Event::Start(Tag::CodeBlock(kind)) = event {
+            let (name, body) = read_code(kind, &mut events);
+            blocks.push((name, Arc::from(body)));
+        }
+    }
+    blocks
+}
+
 fn parse(input: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut paragraph = Paragraph::default();
@@ -54,20 +85,7 @@ fn parse(input: &str) -> Vec<Block> {
         let value = match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 flush(&mut blocks, &mut paragraph);
-                let language = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        info.split_whitespace().next().unwrap_or("Code").to_owned()
-                    }
-                    CodeBlockKind::Indented => "Code".into(),
-                };
-                let mut body = String::new();
-                for part in events.by_ref() {
-                    match part {
-                        Event::Text(text) => body.push_str(&text),
-                        Event::End(TagEnd::CodeBlock) => break,
-                        _ => {}
-                    }
-                }
+                let (language, body) = read_code(kind, &mut events);
                 blocks.push(Block::Code { language, body });
                 continue;
             }

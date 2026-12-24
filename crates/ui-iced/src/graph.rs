@@ -143,15 +143,94 @@ impl Camera {
 fn rect(p: Point) -> Rectangle {
     Rectangle::new(p, Size::new(W, H))
 }
-fn border_point(p: Point, d: Vector) -> Point {
-    let k = (d.x.abs() / W).max(d.y.abs() / H) * 2.;
-    p + d * (1. / k.max(0.001))
+// The path, tangent, label and pointer tests share the same cubic.
+#[derive(Clone, Copy)]
+struct Curve {
+    start: Point,
+    first: Point,
+    last: Point,
+    end: Point,
 }
-fn ends(a: Point, b: Point) -> (Point, Point) {
-    let a = rect(a).center();
-    let b = rect(b).center();
-    (border_point(a, b - a), border_point(b, a - b))
+
+impl Curve {
+    fn new(a: Point, b: Point) -> Self {
+        let a = rect(a).center();
+        let b = rect(b).center();
+        let delta = b - a;
+        let horizontal = delta.x.abs() - W >= delta.y.abs() - H;
+        let (axis, normal, gap, cross, half) = if horizontal {
+            (
+                Vector::new(delta.x.signum(), 0.),
+                Vector::new(0., -1.),
+                delta.x.abs() - W,
+                delta.y.abs(),
+                W / 2.,
+            )
+        } else {
+            (
+                Vector::new(0., delta.y.signum()),
+                Vector::new(1., 0.),
+                delta.y.abs() - H,
+                delta.x.abs(),
+                H / 2.,
+            )
+        };
+        let start = a + axis * half;
+        let end = b - axis * half;
+        let reach = (gap * 0.48).clamp(18., 220.);
+        // A shallow arch keeps collinear ports visible in Tiny Skia too.
+        let bend = normal * (32. - cross * 0.35).max(0.);
+        Self {
+            start,
+            end,
+            first: start + axis * reach + bend,
+            last: end - axis * reach + bend,
+        }
+    }
+    fn at(self, t: f32) -> Point {
+        let u = 1. - t;
+        self.start
+            + (self.first - self.start) * (3. * u * u * t)
+            + (self.last - self.start) * (3. * u * t * t)
+            + (self.end - self.start) * (t * t * t)
+    }
+    fn path(self) -> Path {
+        Path::new(|p| {
+            p.move_to(self.start);
+            p.bezier_curve_to(self.first, self.last, self.end);
+        })
+    }
+    fn hit(self, p: Point, scale: f32, tall: bool) -> bool {
+        let mid = self.at(0.5);
+        if (mid.x - p.x).abs() < 39. && (mid.y - p.y).abs() < if tall { 20. } else { 13. } {
+            return true;
+        }
+        let radius = 7. / scale;
+        // Reject before flattening when the pointer is outside the control hull.
+        let points = [self.start, self.first, self.last, self.end];
+        if points.iter().all(|q| q.x < p.x - radius)
+            || points.iter().all(|q| q.x > p.x + radius)
+            || points.iter().all(|q| q.y < p.y - radius)
+            || points.iter().all(|q| q.y > p.y + radius)
+        {
+            return false;
+        }
+        let mut a = self.start;
+        let steps = (self.start.distance(self.end) * scale / 16.).clamp(20., 128.) as usize;
+        for i in 1..=steps {
+            let b = self.at(i as f32 / steps as f32);
+            let v = p - a;
+            let d = b - a;
+            let t = ((v.x * d.x + v.y * d.y) / (d.x * d.x + d.y * d.y).max(0.0001)).clamp(0., 1.);
+            if (a + d * t).distance(p) <= radius {
+                return true;
+            }
+            a = b;
+        }
+        false
+    }
 }
+
 pub fn label(mode: EdgeMode) -> (String, Color) {
     match mode {
         EdgeMode::Auto { max_hops } => (format!("Auto({max_hops})"), ACCENT),
@@ -264,18 +343,19 @@ impl<'a> Board<'a> {
                     .is_some_and(|p| rect(*p).contains(world))
             })
     }
-    fn edge_at(&self, p: Point) -> Option<EdgeId> {
+    pub fn edge_at(&self, cam: Camera, screen: Point) -> Option<EdgeId> {
+        let p = cam.world(screen);
         self.data.graph.edges.iter().rev().find_map(|e| {
-            let (a, b) = ends(
+            let curve = Curve::new(
                 *self.positions.get(&e.source_agent_id)?,
                 *self.positions.get(&e.target_agent_id)?,
             );
-            let d = b - a;
-            let v = p - a;
-            let t = ((v.x * d.x + v.y * d.y) / (d.x * d.x + d.y * d.y).max(1.)).clamp(0., 1.);
-            let center = a + d * 0.5;
-            ((a + d * t).distance(p) < 9.
-                || (center.x - p.x).abs() < 39. && (center.y - p.y).abs() < 13.)
+            curve
+                .hit(
+                    p,
+                    cam.scale,
+                    self.active.contains(&e.id) || self.queued.contains(&e.id),
+                )
                 .then_some(e.id)
         })
     }
@@ -327,7 +407,7 @@ impl canvas::Program<Msg> for Board<'_> {
             canvas::Event::Mouse(ButtonPressed(mouse::Button::Left)) => {
                 if let Some(id) = self.hit(cam, p) {
                     *state = Gesture::Drag(id, p, Vector::ZERO);
-                } else if let Some(id) = self.edge_at(cam.world(p)) {
+                } else if let Some(id) = self.edge_at(cam, p) {
                     return (event::Status::Captured, Some(Msg::EditEdge(Some(id))));
                 } else {
                     *state = Gesture::Pan(p, cam);
@@ -381,7 +461,7 @@ impl canvas::Program<Msg> for Board<'_> {
             return mouse::Interaction::default();
         };
         let cam = self.camera(bounds.size());
-        if self.hit(cam, p).is_some() || self.edge_at(cam.world(p)).is_some() {
+        if self.hit(cam, p).is_some() || self.edge_at(cam, p).is_some() {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::Grab
@@ -435,28 +515,28 @@ impl canvas::Program<Msg> for Board<'_> {
             let (Some(a), Some(b)) = (pos(e.source_agent_id), pos(e.target_agent_id)) else {
                 continue;
             };
-            let (a, b) = ends(a, b);
+            let curve = Curve::new(a, b);
+            let b = curve.end;
             let (label, c) = label(e.mode);
             let active = self.active.contains(&e.id);
             let queued = self.queued.contains(&e.id);
-            let d = (b - a) * (1. / a.distance(b).max(1.));
+            let d = (b - curve.last) * (1. / curve.last.distance(b).max(1.));
             let perp = Vector::new(-d.y, d.x);
-            // Axis-aligned strokes have zero-area path bounds and can be
-            // culled by the software renderer. Give the shaft real area.
-            let shaft = |radius: f32| {
-                Path::new(|p| {
-                    let side = perp * radius;
-                    p.move_to(a + side);
-                    p.line_to(b + side);
-                    p.line_to(b - side);
-                    p.line_to(a - side);
-                    p.close();
-                })
-            };
+            let path = curve.path();
             if active || queued || self.graph.editor.id == Some(e.id) {
-                f.fill(&shaft(5.), Color { a: 0.28, ..c });
+                f.stroke(
+                    &path,
+                    Stroke::default()
+                        .with_width(8.)
+                        .with_color(Color { a: 0.19, ..c }),
+                );
             }
-            f.fill(&shaft(if active { 2. } else { 1.2 }), c);
+            f.stroke(
+                &path,
+                Stroke::default()
+                    .with_width(if active { 3. } else { 2. })
+                    .with_color(c),
+            );
             f.fill(
                 &Path::new(|p| {
                     p.move_to(b);
@@ -466,43 +546,67 @@ impl canvas::Program<Msg> for Board<'_> {
                 }),
                 c,
             );
-            let mid = a + (b - a) * 0.5;
+            let mid = curve.at(0.5);
             let width = if label == "Approval" { 70. } else { 62. };
+            let tall = active || queued;
+            let height = if tall { 38. } else { 22. };
             box_at(
                 &mut f,
-                Rectangle::new(mid - Vector::new(width / 2., 11.), Size::new(width, 22.)),
+                Rectangle::new(
+                    mid - Vector::new(width / 2., height / 2.),
+                    Size::new(width, height),
+                ),
                 PANEL,
                 c,
             );
             f.fill_text(Text {
                 content: label,
-                position: mid,
+                position: if tall { mid - Vector::new(0., 8.) } else { mid },
                 color: c,
                 size: 12.into(),
                 horizontal_alignment: iced::alignment::Horizontal::Center,
                 vertical_alignment: iced::alignment::Vertical::Center,
                 ..Default::default()
             });
-            if active || queued {
-                write(
-                    &mut f,
-                    mid + Vector::new(-20., 14.),
-                    if active { "Active" } else { "Queued" },
-                    12.,
-                    c,
-                );
+            if tall {
+                f.fill_text(Text {
+                    content: if active { "Active" } else { "Queued" }.into(),
+                    position: mid + Vector::new(0., 8.),
+                    color: TEXT,
+                    size: 11.into(),
+                    horizontal_alignment: iced::alignment::Horizontal::Center,
+                    vertical_alignment: iced::alignment::Vertical::Center,
+                    ..Default::default()
+                });
             }
         }
         for n in &self.data.graph.nodes {
             let a = &n.agent;
             let Some(p) = pos(a.id) else { continue };
             let (state, c) = status(&n.state);
+            let live = matches!(
+                n.state,
+                RunState::Streaming | RunState::PendingApproval { .. }
+            );
+            if live {
+                let halo = Path::rounded_rectangle(p, Size::new(W, H), 10.into());
+                for (width, alpha) in [(14., 0.035), (8., 0.065), (4., 0.14)] {
+                    f.stroke(
+                        &halo,
+                        Stroke::default()
+                            .with_width(width)
+                            .with_color(Color { a: alpha, ..c }),
+                    );
+                }
+            }
             box_at(
                 &mut f,
                 rect(p),
                 PANEL,
-                if self.data.selection.agent == Some(a.id) {
-                    ACCENT
+                if live {
+                    c
+                } else if self.data.selection.agent == Some(a.id) {
+                    TEXT
                 } else {
                     LINE
                 },
@@ -537,5 +641,32 @@ impl canvas::Program<Msg> for Board<'_> {
             write(&mut f, p + Vector::new(30., 82.), state, 13., c);
         }
         vec![f.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod curves {
+    use super::*;
+    #[test]
+    fn cubic_endpoints_arrow_and_hit_area_match_at_zoom() {
+        let c = Curve::new(Point::ORIGIN, Point::new(320., 0.));
+        assert_eq!(c.at(0.), Point::new(W, H / 2.));
+        assert_eq!(c.at(1.), Point::new(320., H / 2.));
+        assert!(c.last.x < c.end.x);
+        assert!(c.at(0.5).y < H / 2. - 16.);
+        assert!(!c.hit(Point::new(266., H / 2.), 1., false));
+        for scale in [0.15, 1., 2.6] {
+            for to in [
+                Point::new(100., 350.),
+                Point::new(-330., 220.),
+                Point::new(320., 0.),
+            ] {
+                let path = Curve::new(Point::ORIGIN, to);
+                assert!(path.hit(path.at(0.2), scale, false));
+                assert!(path.hit(path.at(0.5) + Vector::new(29., 9.), scale, false));
+                assert!(path.hit(path.at(0.9), scale, false));
+                assert!(!path.hit(Point::new(2000., 1000.), scale, false));
+            }
+        }
     }
 }

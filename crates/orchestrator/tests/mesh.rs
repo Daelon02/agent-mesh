@@ -697,3 +697,87 @@ async fn selected_model_belongs_to_one_thread_and_survives_binding() -> AppResul
     assert_eq!(prefs.model, Some(ModelId("fast".into())));
     Ok(())
 }
+
+#[tokio::test]
+async fn composer_handoff_preserves_lineage_and_rejects_cycles() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let source = mesh.send("draft").await?;
+    let target = e
+        .handoff(mesh.chat, C, None, "translate", vec![], None)
+        .await?;
+    mesh.idle().await?;
+    let graph = e.graph_snapshot(GraphScope::AllProjects).await?;
+    let [edge] = graph.edges.as_slice() else {
+        return Err(AppError::NotFound("manual edge".into()));
+    };
+    assert_eq!(edge.workspace_id, None);
+    assert_eq!(edge.mode, EdgeMode::Manual);
+    let delivered = e.list_messages(target).await?;
+    assert_eq!(
+        delivered[0].origin,
+        MessageOrigin::Forwarded {
+            source_message_id: source,
+            source_edge_id: edge.id
+        }
+    );
+    assert!(delivered[0].content.contains("Antigravity(draft)"));
+    assert!(delivered[0].content.ends_with("translate"));
+    assert_eq!(e.message_links(mesh.chat).await?[0].target_chat, target);
+    assert!(e
+        .handoff(mesh.chat, C, None, "translate", vec![], None)
+        .await
+        .is_err());
+    assert!(matches!(
+        e.handoff(target, A, None, "return", vec![], None).await,
+        Err(AppError::Graph(_))
+    ));
+    assert_eq!(e.list_messages(target).await?.len(), 2);
+    let gate = e.create_edge(A, B, EdgeMode::RequireApproval, None).await?;
+    let next = mesh.send("follow-up").await?;
+    assert!(e
+        .handoff(mesh.chat, B, None, "review", vec![], None)
+        .await
+        .is_err());
+    e.handoff(mesh.chat, B, None, "review", vec![], Some((next, gate.id)))
+        .await?;
+    mesh.idle().await?;
+    assert!(e.list_pending_approvals().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_preserves_prefix_and_starts_a_separate_provider_thread() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let cut = mesh.send("first").await?;
+    mesh.send("later").await?;
+    let original = e.list_messages(mesh.chat).await?;
+    let branch = e.fork_chat(mesh.chat, cut).await?;
+    assert_eq!(branch.agent_id, A);
+    assert!(branch.external_thread_id.is_none());
+    let copied = e.list_messages(branch.id).await?;
+    assert_eq!(copied.len(), 2);
+    for (a, b) in copied.iter().zip(&original) {
+        assert_ne!(a.id, b.id);
+        assert_eq!(a.role, b.role);
+        assert_eq!(a.content, b.content);
+        assert_eq!(a.model_used, b.model_used);
+    }
+    assert!(e.fork_chat(branch.id, cut).await.is_err());
+    let single = e.fork_chat(mesh.chat, original[0].id).await?;
+    assert_eq!(e.list_messages(single.id).await?.len(), 1);
+    e.send_user_message(branch.id, "continue").await?;
+    mesh.idle().await?;
+    let calls = mesh.probe.calls.lock().await;
+    let last = calls
+        .last()
+        .ok_or_else(|| AppError::NotFound("fork request".into()))?;
+    assert!(last.thread.is_none());
+    assert_eq!(
+        last.history,
+        vec![("first".into(), "Antigravity(first)".into())]
+    );
+    assert_eq!(e.list_messages(mesh.chat).await?, original);
+    Ok(())
+}

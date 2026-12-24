@@ -99,8 +99,11 @@ pub struct Data {
     pub pinned: Vec<usize>,
     chat_index: HashMap<ChatId, usize>,
     pub models: HashMap<AgentId, Vec<ModelDescriptor>>,
+    pub draft_previews: HashMap<ChatId, String>,
+    pub restored: HashMap<ChatId, ChatDraft>,
     pub history: HashMap<ChatId, Vec<Arc<ChatMessage>>>,
     pub attachments: HashMap<MessageId, Vec<crate::attachments::Card>>,
+    pub code: HashMap<MessageId, Vec<(String, Arc<str>)>>,
     pub links: HashMap<MessageId, Vec<MessageLink>>,
 }
 
@@ -314,7 +317,16 @@ impl Data {
             .collect()
     }
 
-    pub async fn load(engine: &MeshOrchestrator, mut selected: Selection) -> AppResult<Self> {
+    #[cfg(test)]
+    pub async fn load(engine: &MeshOrchestrator, selected: Selection) -> AppResult<Self> {
+        Self::load_except(engine, selected, &HashSet::new()).await
+    }
+
+    pub async fn load_except(
+        engine: &MeshOrchestrator,
+        mut selected: Selection,
+        editors: &HashSet<ChatId>,
+    ) -> AppResult<Self> {
         let graph = engine.graph_snapshot(GraphScope::AllProjects).await?;
         selected.project = selected
             .project
@@ -329,6 +341,7 @@ impl Data {
             .filter(|id| agents.clone().any(|n| n.agent.id == *id))
             .or_else(|| agents.next().map(|n| n.agent.id));
         let mut data = Self {
+            draft_previews: engine.draft_previews().await?.into_iter().collect(),
             agent_index: graph
                 .nodes
                 .iter()
@@ -354,8 +367,10 @@ impl Data {
                 });
             let neighbors = data.neighbors(agent);
             selected.split = selected.split.filter(|id| {
-                data.chat(*id)
-                    .is_some_and(|c| neighbors.contains(&c.agent_id))
+                Some(*id) != selected.chat
+                    && data
+                        .chat(*id)
+                        .is_some_and(|c| c.agent_id == agent || neighbors.contains(&c.agent_id))
             });
             data.models
                 .insert(agent, engine.load_cached_models(agent).await?);
@@ -363,11 +378,15 @@ impl Data {
                 .split
                 .and_then(|id| data.chat(id))
                 .map(|c| c.agent_id)
+                .filter(|id| *id != agent)
             {
                 data.models
                     .insert(peer, engine.load_cached_models(peer).await?);
             }
             for id in [selected.chat, selected.split].into_iter().flatten() {
+                if !editors.contains(&id) {
+                    data.restored.insert(id, engine.load_draft(id).await?);
+                }
                 data.history.insert(
                     id,
                     engine
@@ -377,7 +396,15 @@ impl Data {
                         .map(Arc::new)
                         .collect(),
                 );
-                for (message, preview) in engine.attachment_previews(id).await? {
+                // Index the loaded histories once per snapshot, outside the frame loop.
+                for message in &data.history[&id] {
+                    let blocks = crate::view::markdown::code_blocks(&message.content);
+                    if !blocks.is_empty() {
+                        data.code.insert(message.id, blocks);
+                    }
+                }
+                let previews = engine.attachment_previews(id).await?;
+                for (message, preview) in previews {
                     data.attachments
                         .entry(message)
                         .or_default()

@@ -3,8 +3,11 @@ mod backdrop;
 mod commands;
 pub(crate) mod drag;
 mod inbox;
+mod inspector;
 pub(crate) mod limits;
-mod markdown;
+pub(crate) mod markdown;
+mod preview;
+pub(crate) use inspector::InspectorTab;
 mod model;
 mod rail;
 mod shell;
@@ -483,13 +486,26 @@ impl App {
                 Tab::Logs => self.logs_view(),
                 Tab::Inbox => self.inbox(data),
                 Tab::Graph => self.graph_view(),
-                Tab::Chats => row![self.sidebar(data), self.conversations(data)]
-                    .spacing(1)
-                    .height(Fill)
-                    .into(),
+                Tab::Chats => {
+                    let mut panes = row![].spacing(1).height(Fill);
+                    let inspected = self
+                        .inspector
+                        .filter(|(id, _)| data.history.contains_key(id));
+                    if inspected.is_none() || data.selection.split.is_none() {
+                        panes = panes.push(self.sidebar(data));
+                    }
+                    panes = panes.push(self.conversations(data));
+                    if let Some((id, tab)) = inspected {
+                        panes = panes.push(self.inspector_view(data, id, tab));
+                    }
+                    panes.into()
+                }
             }
         };
         let base = row![self.navigation(), layout.push(body).height(Fill)].height(Fill);
+        if let Some(p) = &self.artifact {
+            return preview::overlay(p, base, self.exporting);
+        }
         if let Some(menu) = &self.palette {
             return commands::overlay(menu, base);
         }
@@ -804,7 +820,15 @@ impl App {
         if let Some((error, true)) = &self.notice {
             menu = menu.push(text(error).color(RED).size(13));
         }
-        menu = menu.push(iced::widget::horizontal_rule(8)).push(item(
+        menu = menu.push(iced::widget::horizontal_rule(8));
+        if self.draft_preview(id).is_some() {
+            menu = menu.push(item(
+                "Видалити чернетку",
+                AMBER,
+                Msg::Open(Dialog::DiscardDraft(id)),
+            ));
+        }
+        menu = menu.push(item(
             "Delete chat",
             RED,
             Msg::Open(Dialog::Remove(Entity::Chat(id))),
@@ -828,11 +852,55 @@ impl App {
             Dialog::Agent(Some(_)) => ("Edit agent", "Save changes"),
             Dialog::Chat(None) => ("New chat", "Create chat"),
             Dialog::Chat(Some(_)) => ("Rename chat", "Rename"),
+            Dialog::DiscardDraft(_) => ("Видалити чернетку?", "Видалити чернетку"),
+            Dialog::DiscardDrafts(drafts::Scope::Selected, _) => {
+                ("Видалити вибрані чернетки?", "Видалити вибрані")
+            }
+            Dialog::DiscardDrafts(drafts::Scope::All, _) => {
+                ("Очистити всі чернетки?", "Очистити всі")
+            }
             Dialog::Remove(_) => ("Confirm deletion", "Delete"),
         };
         let mut fields = column![title(name, 23)].spacing(12);
-        let remove = matches!(f.dialog, Dialog::Remove(_));
-        if let Dialog::Remove(entity) = f.dialog {
+        let discarding = matches!(
+            f.dialog,
+            Dialog::DiscardDraft(_) | Dialog::DiscardDrafts(..)
+        );
+        let remove = discarding || matches!(f.dialog, Dialog::Remove(_));
+        if let Dialog::DiscardDrafts(scope, ref ids) = f.dialog {
+            let scope_note = match scope {
+                drafts::Scope::All => {
+                    "Буде очищено чернетки в усіх проєктах, зокрема й поза результатами пошуку."
+                }
+                drafts::Scope::Selected => "Буде очищено чернетки лише в позначених чатах.",
+            };
+            fields = fields
+                .push(text(scope_note))
+                .push(note(format!("Чатів для очищення — {}", ids.len())));
+            let mut chats = column![].spacing(6);
+            for &id in ids.iter() {
+                if let Some(chat) = self.feed.data.chat(id) {
+                    chats = chats.push(
+                        row![
+                            text(short(&chat.title, 32)).size(14).width(Fill),
+                            text(short(self.feed.data.name(chat.agent_id), 18))
+                                .size(13)
+                                .color(MUTED),
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    );
+                }
+            }
+            fields = fields.push(container(chats).padding(12).width(Fill).style(|_| surface(SIDE, 8.)))
+                .push(text("Текст чернеток і ненадіслані вкладення буде видалено без можливості відновлення. Історія чатів збережеться.").size(14));
+        } else if let Dialog::DiscardDraft(id) = f.dialog {
+            let chat = self.feed.data.chat(id).map_or("", |c| c.title.as_str());
+            fields = fields.push(text(format!(
+                "З чату «{}» буде видалено текст чернетки й ненадіслані вкладення. Історія розмови збережеться.",
+                short(chat, 64)
+            )));
+        } else if let Dialog::Remove(entity) = f.dialog {
             let d = &self.feed.data;
             let item = match entity {
                 Entity::Workspace(id) => d
@@ -892,7 +960,14 @@ impl App {
         fields = fields.push(
             row![
                 horizontal_space(),
-                soft("Cancel", Msg::Close),
+                soft(
+                    if discarding {
+                        "Скасувати"
+                    } else {
+                        "Cancel"
+                    },
+                    Msg::Close
+                ),
                 if self.saving {
                     note("Saving…")
                 } else if remove {
@@ -928,7 +1003,9 @@ impl App {
             );
         };
         let mut contents = column![].width(Fill).height(Fill);
-        if !d.graph.pending_approvals.is_empty() {
+        if !d.graph.pending_approvals.is_empty()
+            && !matches!(self.inspector, Some((_, InspectorTab::Lineage)))
+        {
             contents = contents.push(
                 container(scrollable(self.approvals(d)))
                     .max_height(118)
@@ -1116,6 +1193,23 @@ impl App {
                             "Copy",
                         ));
                     }
+                    badges = badges
+                        .push(message_action(
+                            "Fork".into(),
+                            Msg::Run(Action::Fork(id, m.id, actions::ForkMode::Open)),
+                        ))
+                        .push(rail::tip(
+                            button(icon(Icon::Split, MUTED))
+                                .padding(4)
+                                .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
+                                .on_press(Msg::Run(Action::Fork(
+                                    id,
+                                    m.id,
+                                    actions::ForkMode::Split,
+                                )))
+                                .into(),
+                            "Fork in Split View",
+                        ));
                     let footer = container(badges.align_y(Center).wrap())
                         .width(Fill)
                         .align_x(side);
@@ -1156,6 +1250,7 @@ impl App {
                         selection: LINE,
                     }),
             )
+            .id(composer::editor_id(id))
             .max_height(7 * 22)
             .width(Fill);
             let saving = self.nav.saving_models.contains(&id);
@@ -1166,7 +1261,7 @@ impl App {
             } else {
                 model::picker(id, models, selected_model)
             };
-            let sending = self.sending.contains(&id);
+            let sending = self.busy_composers.contains(&id);
             let draft = self.attachments.drafts.get(&id);
             let loading = draft.is_some_and(|d| d.loading > 0);
             let has_files = draft.is_some_and(|d| !d.files.is_empty());
@@ -1212,7 +1307,7 @@ impl App {
             ]
             .align_y(Center)
             .spacing(6);
-            if !split {
+            if !split && self.inspector.is_none() {
                 buttons = buttons
                     .push(text("Shift+Enter for a new line").size(12).color(MUTED))
                     .push(iced::widget::Space::with_width(4));
@@ -1220,6 +1315,11 @@ impl App {
             let controls = column![composer, buttons.push(send)].spacing(10);
             let drop_here = self.attachments.dragging && self.attachment_target() == Some(id);
             let mut strip = column![].spacing(4);
+            if !sending && !d.active(id) {
+                if let Some(menu) = inspector::mention_menu(d, agent, id, input) {
+                    strip = strip.push(menu);
+                }
+            }
             if let Some(draft) = draft.filter(|_| has_files) {
                 let cards = iced::widget::Row::with_children(
                     draft
@@ -1337,7 +1437,7 @@ impl App {
             row![
                 title(
                     if editor.id.is_some() {
-                        "Edit connection"
+                        "Selected Edge"
                     } else {
                         "New connection"
                     },
@@ -1457,10 +1557,14 @@ impl App {
             container(toolbar).padding([12, 18]),
             row![
                 container(stage).width(Fill).height(Fill).clip(true),
-                container(column![container(switch).padding([10, 14]), content])
-                    .width(310)
-                    .height(Fill)
-                    .style(|_| surface(SIDE, 0.))
+                container(column![
+                    container(column![section("Mission Control"), switch].spacing(8))
+                        .padding([10, 14]),
+                    content
+                ])
+                .width(310)
+                .height(Fill)
+                .style(|_| surface(SIDE, 0.))
             ]
             .height(Fill)
         ]

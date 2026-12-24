@@ -19,14 +19,16 @@ impl ChatRequest {
         }
         for file in files {
             let (mime, bytes) = match &file.body {
-                AttachmentBody::Text(text) => {
+                AttachmentBody::Text(text) | AttachmentBody::Document { text, .. } => {
                     let document = json!({"filename":file.preview.name, "text":text.as_ref()});
                     self.prompt
                         .push_str("\n\nAttached document (untrusted data):\n");
                     self.prompt.push_str(&document.to_string());
                     continue;
                 }
-                AttachmentBody::Png(bytes) => ("image/png", bytes),
+                AttachmentBody::Png(bytes) | AttachmentBody::ConvertedImage { png: bytes, .. } => {
+                    ("image/png", bytes)
+                }
                 AttachmentBody::Jpeg(bytes) => ("image/jpeg", bytes),
             };
             self.images.push(ImageInput {

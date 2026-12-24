@@ -50,10 +50,16 @@ fn picture(
             if png.len() > MAX_ATTACHMENT_BYTES {
                 return Err(invalid(SIZE_ERROR));
             }
-            (
-                other.map_or(png.len(), |(bytes, _)| bytes.len()),
-                AttachmentBody::Png(png.into()),
-            )
+            match other {
+                Some((bytes, _)) => (
+                    bytes.len(),
+                    AttachmentBody::ConvertedImage {
+                        png: png.into(),
+                        original: bytes.into(),
+                    },
+                ),
+                None => (png.len(), AttachmentBody::Png(png.into())),
+            }
         }
     };
     Ok(Attachment {
@@ -114,7 +120,7 @@ pub(super) fn decode(bytes: &[u8], format: ImageFormat) -> AppResult<DynamicImag
     decoder.decode().map_err(|_| invalid(IMAGE_ERROR))
 }
 
-fn load(path: &Path) -> AppResult<Attachment> {
+pub(super) fn load(path: &Path) -> AppResult<Attachment> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -148,7 +154,7 @@ fn load(path: &Path) -> AppResult<Attachment> {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "pdf" => {
             return Err(invalid("Invalid image or PDF."))
         }
-        _ => String::from_utf8(bytes).map_err(|_| invalid(DOC_ERROR))?,
+        _ => String::from_utf8(std::mem::take(&mut bytes)).map_err(|_| invalid(DOC_ERROR))?,
     };
     if content.trim().is_empty()
         || content
@@ -165,7 +171,14 @@ fn load(path: &Path) -> AppResult<Attachment> {
             size,
             thumbnail: None,
         },
-        body: AttachmentBody::Text(content.into()),
+        body: if bytes.is_empty() {
+            AttachmentBody::Text(content.into())
+        } else {
+            AttachmentBody::Document {
+                text: content.into(),
+                original: bytes.into(),
+            }
+        },
     })
 }
 
@@ -345,9 +358,10 @@ impl App {
                 };
                 if self.tab != Tab::Chats
                     || self.viewer.is_some()
+                    || self.artifact.is_some()
                     || self.form.is_some()
                     || self.picker.is_some()
-                    || self.sending.contains(&id)
+                    || self.busy_composers.contains(&id)
                 {
                     return Task::none();
                 }
@@ -374,6 +388,9 @@ impl App {
                         draft.files.truncate(previous);
                         return Err(error(e));
                     }
+                    if draft.files.len() != previous {
+                        self.autosave.files(id);
+                    }
                     draft.cards.extend(
                         draft.files[previous..]
                             .iter()
@@ -390,10 +407,11 @@ impl App {
                     .attachments
                     .drafts
                     .get_mut(&id)
-                    .filter(|d| index < d.files.len() && !self.sending.contains(&id))
+                    .filter(|d| index < d.files.len() && !self.busy_composers.contains(&id))
                 {
                     draft.files.remove(index);
                     draft.cards.remove(index);
+                    self.autosave.files(id);
                 }
             }
         }
@@ -441,7 +459,7 @@ mod tests {
         )?;
         drop(zip.finish().map_err(|_| invalid(DOC_ERROR))?);
         let files = read_files(vec![path])?;
-        assert!(matches!(&files[0].body,AttachmentBody::Text(s) if s.as_ref()=="Привіт & A\n"));
+        assert_eq!(files[0].body.text(), Some("Привіт & A\n"));
         let binary = dir.path().join("sample.bin");
         std::fs::write(&binary, [0, 1, 2])?;
         assert!(read_files(vec![binary]).is_err());

@@ -429,13 +429,25 @@ async fn attachment_receipts_are_atomic_scoped_and_cascade() -> AppResult<()> {
         storage::AttachmentRecord {
             preview: &text,
             image: None,
+            text: Some("Привіт 🌍"),
+            original: None,
         },
         storage::AttachmentRecord {
             preview: &image,
             image: Some(image_bytes),
+            text: None,
+            original: None,
         },
     ];
     assert!(db.insert_with_attachments(&m, &rows).await?);
+    assert_eq!(
+        db.attachment_text(m.id, 0).await?.as_deref(),
+        Some("Привіт 🌍")
+    );
+    assert_eq!(
+        db.attachment_bytes(m.id, 0).await?.as_deref(),
+        Some("Привіт 🌍".as_bytes())
+    );
     assert!(db.attachment_image(m.id, 0).await?.is_none());
     assert_eq!(
         db.attachment_image(m.id, 1).await?.as_deref(),
@@ -449,7 +461,116 @@ async fn attachment_receipts_are_atomic_scoped_and_cascade() -> AppResult<()> {
     assert!(db.attachment_previews(chat(B).id).await?.is_empty());
     db.delete_message(m.id).await?;
     assert!(db.attachment_image(m.id, 1).await?.is_none());
+    assert!(db.attachment_bytes(m.id, 0).await?.is_none());
     assert!(db.insert_with_previews(&m, &[]).await?);
     assert!(db.attachment_previews(m.chat_id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_files_keep_order_and_failed_commit_preserves_input() -> AppResult<()> {
+    let db = memory().await?;
+    projects(&db).await?;
+    let chat = chat(A);
+    db.create_chat(&chat).await?;
+    let files = [
+        Attachment {
+            preview: AttachmentPreview {
+                name: "report.pdf".into(),
+                size: 4,
+                thumbnail: None,
+            },
+            body: AttachmentBody::Document {
+                text: "Звіт".into(),
+                original: b"%PDF".as_slice().into(),
+            },
+        },
+        Attachment {
+            preview: AttachmentPreview {
+                name: "photo.jpg".into(),
+                size: 3,
+                thumbnail: None,
+            },
+            body: AttachmentBody::Jpeg([255, 216, 255].as_slice().into()),
+        },
+    ];
+    db.save_draft(chat.id, "", Some(&files)).await?;
+    db.save_draft(chat.id, "Updated", None).await?;
+    let mut m = message(99, A, MessageOrigin::Direct);
+    m.role = MessageRole::User;
+    let mut invalid = files[0].preview.clone();
+    invalid.size = 0;
+    let bad = storage::AttachmentRecord {
+        preview: &invalid,
+        text: None,
+        original: None,
+        image: None,
+    };
+    assert!(db.commit_input(&m, &[bad], Some(chat.id)).await.is_err());
+    let draft = db.load_draft(chat.id).await?;
+    assert_eq!(draft.text, "Updated");
+    assert_eq!(draft.files.len(), 2);
+    assert_eq!(draft.files[0].body.original(), Some(b"%PDF".as_slice()));
+    assert_eq!(draft.files[0].body.text(), Some("Звіт"));
+    assert!(matches!(draft.files[1].body, AttachmentBody::Jpeg(_)));
+    assert!(db.list_messages(chat.id).await?.is_empty());
+    db.save_draft(chat.id, "", Some(&[])).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_drafts WHERE chat_id = ?")
+        .bind(chat.id.to_string())
+        .fetch_one(db.pool())
+        .await
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_discard_rolls_back_on_error_and_persists_after_reopen() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("drafts.db").display());
+    let db = SqliteRepository::connect_and_migrate(&url).await?;
+    projects(&db).await?;
+    for agent in [A, B, C] {
+        db.create_chat(&chat(agent)).await?;
+    }
+    let ids = [chat(A).id, chat(B).id];
+    let file = Attachment {
+        preview: AttachmentPreview {
+            name: "notes.md".into(),
+            size: 4,
+            thumbnail: None,
+        },
+        body: AttachmentBody::Text("note".into()),
+    };
+    db.save_draft(ids[0], "", Some(&[file])).await?;
+    db.save_draft(ids[1], "blocked", None).await?;
+    db.save_draft(chat(C).id, "keep", None).await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_second BEFORE DELETE ON chat_drafts
+                 WHEN OLD.content = 'blocked' BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+    )
+    .execute(db.pool())
+    .await
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    assert!(db.discard_drafts(&ids).await.is_err());
+    assert_eq!(db.load_draft(ids[0]).await?.files.len(), 1);
+    assert_eq!(db.load_draft(ids[1]).await?.text, "blocked");
+    db.save_draft(ids[1], "now ready", None).await?;
+    db.discard_drafts(&ids).await?;
+    db.pool().close().await;
+    let reopened = SqliteRepository::connect_and_migrate(&url).await?;
+    assert_eq!(
+        reopened.draft_previews().await?,
+        [(chat(C).id, "keep".to_owned())]
+    );
+    let attachments: i64 = sqlx::query_scalar("SELECT count(*) FROM draft_attachments")
+        .fetch_one(reopened.pool())
+        .await
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    assert_eq!(attachments, 0);
+    for id in ids {
+        assert_eq!(reopened.get_chat(id).await?.id, id);
+    }
+    reopened.pool().close().await;
     Ok(())
 }

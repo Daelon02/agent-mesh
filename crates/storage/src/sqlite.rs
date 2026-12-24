@@ -1,3 +1,5 @@
+mod drafts;
+
 use async_trait::async_trait;
 use core_domain::{
     would_create_cycle_from_pairs, AgentConfig, AgentEdge, AgentId, AppError, AppResult,
@@ -419,12 +421,14 @@ impl MeshRepository for SqliteRepository {
     }
 
     async fn imported_message_count(&self, chat: ChatId) -> AppResult<usize> {
-        let count: Option<i64> =
-            sqlx::query_scalar("SELECT message_count FROM chat_imports WHERE chat_id = ?")
-                .bind(chat.to_string())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(db)?;
+        let count: Option<i64> = sqlx::query_scalar(
+            "SELECT COALESCE(i.message_count,c.fork_message_count)
+                FROM chats c LEFT JOIN chat_imports i ON i.chat_id=c.id WHERE c.id=?",
+        )
+        .bind(chat.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
         usize::try_from(count.unwrap_or_default())
             .map_err(|_| AppError::Storage("Invalid import size".into()))
     }
@@ -522,6 +526,86 @@ impl MeshRepository for SqliteRepository {
         })
     }
 
+    async fn latest_assistant(&self, chat: ChatId) -> AppResult<Option<ChatMessage>> {
+        sqlx::query("SELECT * FROM messages WHERE chat_id=? AND role='Assistant' ORDER BY created_at DESC,id DESC LIMIT 1")
+            .bind(chat.to_string()).try_map(codec::message).fetch_optional(&self.pool).await.map_err(db)
+    }
+
+    async fn fork_chat(
+        &self,
+        source: ChatId,
+        through: MessageId,
+        branch: &ChatThread,
+    ) -> AppResult<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let src = source.to_string();
+        let id = branch.id.to_string();
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT m.id FROM messages m JOIN messages cut ON cut.chat_id=m.chat_id
+             WHERE m.chat_id=? AND cut.id=? AND (m.created_at,m.id)<=(cut.created_at,cut.id)
+             ORDER BY m.created_at,m.id",
+        )
+        .bind(&src)
+        .bind(through.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        if ids.is_empty() {
+            return Err(AppError::NotFound("fork point in this chat".into()));
+        }
+        changed(sqlx::query(
+            "INSERT INTO chats (id,agent_id,title,created_at,chat_model,group_workspace_id,folder,folder_hint,fork_message_count)
+             SELECT ?,agent_id,?,?,chat_model,group_workspace_id,folder,folder_hint,?
+             FROM chats WHERE id=? AND agent_id=?")
+            .bind(&id).bind(&branch.title).bind(branch.created_at).bind(ids.len() as i64)
+            .bind(&src).bind(branch.agent_id.to_string()).execute(&mut *tx).await,"source chat")?;
+        // The default-model trigger may have replaced an explicitly unset model.
+        sqlx::query(
+            "UPDATE chats SET chat_model=(SELECT chat_model FROM chats WHERE id=?) WHERE id=?",
+        )
+        .bind(&src)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        for old in ids {
+            let new = uuid::Uuid::now_v7().to_string();
+            // A snapshot is not a second delivery. Keep the original delivery key on its owner.
+            sqlx::query(
+                "INSERT INTO messages (id,chat_id,role,content,model_used,created_at)
+                SELECT ?,?,role,content,model_used,created_at FROM messages WHERE id=?",
+            )
+            .bind(&new)
+            .bind(&id)
+            .bind(&old)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            sqlx::query(
+                "INSERT INTO message_attachments (message_id,ordinal,name,size,thumbnail)
+                SELECT ?,ordinal,name,size,thumbnail FROM message_attachments WHERE message_id=?",
+            )
+            .bind(&new)
+            .bind(&old)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            sqlx::query("INSERT INTO attachment_files (message_id,ordinal,extracted_text,original_bytes)
+                SELECT ?,ordinal,extracted_text,original_bytes FROM attachment_files WHERE message_id=?")
+                .bind(&new).bind(&old).execute(&mut *tx).await.map_err(db)?;
+            sqlx::query(
+                "INSERT INTO attachment_images (message_id,ordinal,image_bytes)
+                SELECT ?,ordinal,image_bytes FROM attachment_images WHERE message_id=?",
+            )
+            .bind(&new)
+            .bind(&old)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
     async fn create_chat(&self, value: &ChatThread) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO chats (id, agent_id, title, external_thread_id, created_at)
@@ -577,6 +661,40 @@ impl MeshRepository for SqliteRepository {
         .map_err(db)
     }
 
+    async fn attachment_text(&self, message: MessageId, ordinal: u32) -> AppResult<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT extracted_text FROM attachment_files
+            WHERE message_id=? AND ordinal=? AND extracted_text IS NOT NULL",
+        )
+        .bind(message.to_string())
+        .bind(ordinal)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn attachment_bytes(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<Vec<u8>>> {
+        // New converted images retain both their original and provider PNG.
+        // For existing image-only records the provider encoding is all we have.
+        sqlx::query_scalar(
+            "SELECT COALESCE(f.original_bytes,CAST(f.extracted_text AS BLOB),i.image_bytes)
+            FROM message_attachments a
+            LEFT JOIN attachment_files f USING(message_id,ordinal)
+            LEFT JOIN attachment_images i USING(message_id,ordinal)
+            WHERE a.message_id=? AND a.ordinal=?",
+        )
+        .bind(message.to_string())
+        .bind(ordinal)
+        .fetch_optional(&self.pool)
+        .await
+        .map(Option::flatten)
+        .map_err(db)
+    }
+
     async fn attachment_image(
         &self,
         message: MessageId,
@@ -592,10 +710,40 @@ impl MeshRepository for SqliteRepository {
         .map_err(db)
     }
 
-    async fn insert_with_attachments(
+    async fn draft_previews(&self) -> AppResult<Vec<(ChatId, String)>> {
+        drafts::previews(&self.pool).await
+    }
+
+    async fn discard_drafts(&self, chats: &[ChatId]) -> AppResult<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        for chat in chats {
+            sqlx::query("DELETE FROM chat_drafts WHERE chat_id = ?")
+                .bind(chat.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn load_draft(&self, chat: ChatId) -> AppResult<core_domain::ChatDraft> {
+        drafts::load(&self.pool, chat).await
+    }
+
+    async fn save_draft(
+        &self,
+        chat: ChatId,
+        text: &str,
+        files: Option<&[core_domain::Attachment]>,
+    ) -> AppResult<()> {
+        drafts::save(&self.pool, chat, text, files).await
+    }
+
+    async fn commit_input(
         &self,
         value: &ChatMessage,
         records: &[crate::AttachmentRecord<'_>],
+        composer: Option<ChatId>,
     ) -> AppResult<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let (source, edge) = match value.origin {
@@ -627,6 +775,13 @@ impl MeshRepository for SqliteRepository {
         .map_err(db)?;
         let inserted = result.rows_affected() == 1;
         if inserted {
+            if let Some(chat) = composer {
+                sqlx::query("DELETE FROM chat_drafts WHERE chat_id = ?")
+                    .bind(chat.to_string())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            }
             for (index, record) in records.iter().enumerate() {
                 let preview = record.preview;
                 sqlx::query(
@@ -641,6 +796,13 @@ impl MeshRepository for SqliteRepository {
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+                if record.text.is_some() || record.original.is_some() {
+                    sqlx::query("INSERT INTO attachment_files(message_id, ordinal, extracted_text, original_bytes)
+                        VALUES (?, ?, ?, ?)")
+                        .bind(value.id.to_string()).bind(index as i64)
+                        .bind(record.text).bind(record.original)
+                        .execute(&mut *tx).await.map_err(db)?;
+                }
                 if let Some(image) = record.image {
                     sqlx::query("INSERT INTO attachment_images (message_id, ordinal, image_bytes) VALUES (?, ?, ?)")
                         .bind(value.id.to_string())

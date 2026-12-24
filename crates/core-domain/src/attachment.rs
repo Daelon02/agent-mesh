@@ -18,6 +18,8 @@ pub struct AttachmentPreview {
 #[derive(Clone)]
 pub enum AttachmentBody {
     Text(Arc<str>),
+    Document { text: Arc<str>, original: Arc<[u8]> },
+    ConvertedImage { png: Arc<[u8]>, original: Arc<[u8]> },
     Png(Arc<[u8]>),
     Jpeg(Arc<[u8]>),
 }
@@ -26,7 +28,24 @@ impl AttachmentBody {
     pub fn image(&self) -> Option<&Arc<[u8]>> {
         match self {
             Self::Png(data) | Self::Jpeg(data) => Some(data),
-            Self::Text(_) => None,
+            Self::ConvertedImage { png, .. } => Some(png),
+            Self::Text(_) | Self::Document { .. } => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) | Self::Document { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn original(&self) -> Option<&[u8]> {
+        match self {
+            Self::Document { original, .. } | Self::ConvertedImage { original, .. } => {
+                Some(original)
+            }
+            _ => None,
         }
     }
 }
@@ -35,6 +54,13 @@ impl AttachmentBody {
 pub struct Attachment {
     pub preview: AttachmentPreview,
     pub body: AttachmentBody,
+}
+
+/// Unsent composer contents. Never included in history or provider requests.
+#[derive(Clone, Default)]
+pub struct ChatDraft {
+    pub text: String,
+    pub files: Vec<Attachment>,
 }
 
 pub fn validate_attachments(files: &[Attachment]) -> AppResult<()> {
@@ -60,13 +86,17 @@ pub fn validate_attachments(files: &[Attachment]) -> AppResult<()> {
             return Err(AppError::Validation("Invalid attachment metadata.".into()));
         }
         let len = match &file.body {
-            AttachmentBody::Text(content)
+            AttachmentBody::Text(content) | AttachmentBody::Document { text: content, .. }
                 if !content.trim().is_empty() && !content.contains('\0') =>
             {
                 text += content.len();
                 content.len()
             }
-            AttachmentBody::Png(data) if data.starts_with(b"\x89PNG\r\n\x1a\n") => data.len(),
+            AttachmentBody::Png(data) | AttachmentBody::ConvertedImage { png: data, .. }
+                if data.starts_with(b"\x89PNG\r\n\x1a\n") =>
+            {
+                data.len()
+            }
             AttachmentBody::Jpeg(data) if data.starts_with(&[255, 216, 255]) => data.len(),
             _ => {
                 return Err(AppError::Validation(
@@ -74,6 +104,15 @@ pub fn validate_attachments(files: &[Attachment]) -> AppResult<()> {
                 ))
             }
         };
+        if file
+            .body
+            .original()
+            .is_some_and(|data| data.len() != meta.size as usize)
+        {
+            return Err(AppError::Validation(
+                "Invalid original attachment size.".into(),
+            ));
+        }
         bytes += len.max(meta.size as usize);
         if bytes > MAX_ATTACHMENT_BYTES || text > MAX_TEXT_BYTES {
             return Err(AppError::Validation(

@@ -12,6 +12,8 @@ pub enum Dialog {
     GroupOptions(ChatGroup, iced::Rectangle),
     RenameGroup(ChatGroup),
     Remove(Entity),
+    DiscardDraft(ChatId),
+    DiscardDrafts(drafts::Scope, Arc<[ChatId]>),
 }
 
 pub struct Form {
@@ -96,6 +98,8 @@ impl Form {
                 s.agent.ok_or_else(|| AppError::NotFound("agent".into()))?,
                 name,
             )),
+            Dialog::DiscardDraft(id) => Ok(Action::DiscardDrafts(Arc::from([id]))),
+            Dialog::DiscardDrafts(_, ref ids) => Ok(Action::DiscardDrafts(Arc::clone(ids))),
             Dialog::Remove(entity) => Ok(Action::Delete(entity)),
             Dialog::Agent(id) => {
                 let workspace_id = s
@@ -206,12 +210,15 @@ pub enum Action {
     Chat(AgentId, String),
     Rename(ChatId, String),
     Delete(Entity),
+    DiscardDrafts(Arc<[ChatId]>),
     Models(AgentId),
     Change(ChatId, ChatChange),
     Login(AgentId),
     Logout(AgentId),
     Health(AgentId),
     Send(ChatId, String, Vec<Attachment>),
+    Handoff(ChatId, String, Vec<Attachment>, composer::Transfer),
+    Fork(ChatId, MessageId, ForkMode),
     Cancel(ChatId),
     NewSplit(AgentId),
     Forward(MessageId, EdgeId, Option<ChatId>),
@@ -220,12 +227,19 @@ pub enum Action {
     Edge(Option<EdgeId>, AgentId, AgentId, EdgeMode, Option<String>),
     Position(AgentId, iced::Point),
 }
+#[derive(Clone, Copy)]
+pub enum ForkMode {
+    Open,
+    Split,
+}
+
 #[derive(Clone)]
 pub enum Effect {
     Reload,
     Notice(String),
     Select(Selection),
-    Sent(ChatId, String),
+    Sent(ChatId, String, Option<ChatId>),
+    DraftsDiscarded,
     Split(ChatId),
     EdgeSaved,
 }
@@ -287,6 +301,10 @@ impl Action {
                 }));
             }
             Rename(id, name) => e.rename_chat(id, &name).await?,
+            DiscardDrafts(ids) => {
+                e.discard_drafts(&ids).await?;
+                return Ok(Effect::DraftsDiscarded);
+            }
             Delete(entity) => match entity {
                 Entity::Agent(id) => e.delete_agent(id).await?,
                 Entity::Chat(id) => e.delete_chat(id).await?,
@@ -357,7 +375,34 @@ impl Action {
             }
             Send(id, prompt, files) => {
                 e.send_with_attachments(id, &prompt, files).await?;
-                return Ok(Effect::Sent(id, prompt));
+                return Ok(Effect::Sent(id, prompt, None));
+            }
+            Handoff(source, prompt, files, transfer) => {
+                let id = e
+                    .handoff(
+                        source,
+                        transfer.agent,
+                        transfer.chat,
+                        &transfer.instruction,
+                        files,
+                        transfer.approval,
+                    )
+                    .await?;
+                return Ok(Effect::Sent(source, prompt, Some(id)));
+            }
+            Fork(source, through, mode) => {
+                let branch = e.fork_chat(source, through).await?;
+                let agent = e.get_agent(branch.agent_id).await?;
+                let (chat, split) = match mode {
+                    ForkMode::Open => (branch.id, None),
+                    ForkMode::Split => (source, Some(branch.id)),
+                };
+                return Ok(Effect::Select(Selection {
+                    project: Some(agent.workspace_id),
+                    agent: Some(agent.id),
+                    chat: Some(chat),
+                    split,
+                }));
             }
             Cancel(id) => e.cancel_run(id).await?,
             NewSplit(agent) => {

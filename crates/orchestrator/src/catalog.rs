@@ -280,6 +280,28 @@ impl MeshOrchestrator {
         Ok(result)
     }
 
+    pub async fn fork_chat(
+        &self,
+        source: ChatId,
+        through: core_domain::MessageId,
+    ) -> AppResult<ChatThread> {
+        let _guard = self.state.lock().await;
+        let parent = self.get_chat(source).await?;
+        let branch = ChatThread {
+            id: ChatId(Uuid::now_v7()),
+            agent_id: parent.agent_id,
+            title: format!(
+                "Fork · {}",
+                parent.title.chars().take(90).collect::<String>()
+            ),
+            external_thread_id: None,
+            created_at: now_ms()?,
+        };
+        self.repo.fork_chat(source, through, &branch).await?;
+        self.emit(Event::Created(Entity::Chat(branch.id)));
+        Ok(branch)
+    }
+
     pub async fn create_chat(&self, agent_id: AgentId, title: &str) -> AppResult<ChatThread> {
         let _guard = self.state.lock().await;
         self.repo.get_agent(agent_id).await?;
@@ -336,6 +358,28 @@ impl MeshOrchestrator {
     pub async fn list_chats(&self, agent: AgentId) -> AppResult<Vec<ChatThread>> {
         self.repo.list_chats(agent).await
     }
+    pub async fn draft_previews(&self) -> AppResult<Vec<(ChatId, String)>> {
+        self.repo.draft_previews().await
+    }
+
+    pub async fn discard_drafts(&self, chats: &[ChatId]) -> AppResult<()> {
+        self.repo.discard_drafts(chats).await
+    }
+
+    pub async fn load_draft(&self, id: ChatId) -> AppResult<core_domain::ChatDraft> {
+        self.repo.load_draft(id).await
+    }
+
+    /// A text-only update leaves the existing attachment bodies untouched.
+    pub async fn save_draft(
+        &self,
+        id: ChatId,
+        text: &str,
+        files: Option<&[core_domain::Attachment]>,
+    ) -> AppResult<()> {
+        self.repo.save_draft(id, text, files).await
+    }
+
     pub async fn list_messages(&self, id: ChatId) -> AppResult<Vec<ChatMessage>> {
         self.repo.list_messages(id).await
     }
@@ -370,6 +414,17 @@ impl MeshOrchestrator {
         template: Option<String>,
     ) -> AppResult<AgentEdge> {
         let _guard = self.state.lock().await;
+        self.create_edge_locked(source, target, mode, template)
+            .await
+    }
+
+    pub(super) async fn create_edge_locked(
+        &self,
+        source: AgentId,
+        target: AgentId,
+        mode: EdgeMode,
+        template: Option<String>,
+    ) -> AppResult<AgentEdge> {
         let workspace_id = self.check_edge(source, target, None).await?;
         let edge = AgentEdge {
             id: EdgeId(Uuid::now_v7()),

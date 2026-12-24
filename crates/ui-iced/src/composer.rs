@@ -4,6 +4,10 @@ use iced::{
     widget::text_editor::{Binding, Content, KeyPress, Status},
 };
 
+pub fn editor_id(id: ChatId) -> iced::widget::container::Id {
+    iced::widget::container::Id::new(format!("editor-{id}"))
+}
+
 pub const SEARCH: &str = "directory-search";
 
 // Content::text() appends a synthetic final newline. Keep only the user's edits.
@@ -16,6 +20,86 @@ pub fn prompt(content: &Content) -> String {
         value.push_str(&line);
     }
     value
+}
+
+#[derive(Clone)]
+pub struct Transfer {
+    pub agent: AgentId,
+    pub chat: Option<ChatId>,
+    pub instruction: String,
+    pub approval: Option<(MessageId, EdgeId)>,
+}
+
+// Resolve whole names, including whitespace, before provider aliases. Do not
+// send conversation context to an arbitrary account on an ambiguous match.
+pub fn mention<'a>(
+    d: &Data,
+    source: AgentId,
+    value: &'a str,
+) -> AppResult<Option<(AgentId, &'a str)>> {
+    let Some(rest) = value.trim_start().strip_prefix('@') else {
+        return Ok(None);
+    };
+    let mut best = None;
+    let mut rank = (0, false);
+    let mut ambiguous = false;
+    for node in &d.graph.nodes {
+        let a = &node.agent;
+        if a.id == source {
+            continue;
+        }
+        let tagged = format!("{}#{}", a.name, a.id);
+        for (alias, exact) in [
+            (a.name.as_str(), true),
+            (view::provider(a.provider_kind), false),
+            (&tagged, true),
+        ] {
+            let Some(prefix) = rest.get(..alias.len()) else {
+                continue;
+            };
+            let tail = &rest[prefix.len()..];
+            if (!tail.is_empty() && !tail.starts_with(char::is_whitespace))
+                || prefix.to_lowercase() != alias.to_lowercase()
+            {
+                continue;
+            }
+            let priority = (alias.len(), exact);
+            if priority > rank {
+                best = Some((a.id, tail.trim()));
+                rank = priority;
+                ambiguous = false;
+            } else if priority == rank && best.is_some_and(|(id, _)| id != a.id) {
+                ambiguous = true;
+            }
+        }
+    }
+    if ambiguous || best.is_none() {
+        return Err(AppError::Validation(
+            "Choose a unique destination from the @ list.".into(),
+        ));
+    }
+    Ok(best)
+}
+
+pub fn destination(d: &Data, chat: ChatId, value: &str) -> AppResult<Option<Transfer>> {
+    let source = d
+        .chat(chat)
+        .ok_or_else(|| AppError::NotFound("chat".into()))?
+        .agent_id;
+    let Some((agent, instruction)) = mention(d, source, value)? else {
+        return Ok(None);
+    };
+    if instruction.is_empty() {
+        return Err(AppError::Validation(
+            "Add instructions after the agent name.".into(),
+        ));
+    }
+    Ok(Some(Transfer {
+        agent,
+        chat: d.visible_target(agent),
+        instruction: instruction.to_owned(),
+        approval: None,
+    }))
 }
 
 pub fn binding(id: ChatId, key: KeyPress) -> Option<Binding<Msg>> {
