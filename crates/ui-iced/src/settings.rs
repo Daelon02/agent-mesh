@@ -1,0 +1,220 @@
+//! User preferences are independent of graph and chat snapshots.
+use super::*;
+use iced::widget::text_editor;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    General,
+    Appearance,
+    Accounts,
+    Routing,
+    Agents,
+    Storage,
+}
+
+#[derive(Clone)]
+pub enum Input {
+    Section(Section),
+    Language(UiLanguage),
+    Shortcut(SendShortcut),
+    Theme(ThemePreset),
+    Scale(FontScale),
+    Mode(EdgeMode),
+    Hops(String),
+    Instructions(text_editor::Action),
+    SaveInstructions,
+    Saved(Result<(), String>),
+    NewAgent(WorkspaceId),
+    Environment(Result<Arc<Diagnostics>, String>),
+    Refresh,
+    OpenFolder,
+    FolderOpened(Result<(), String>),
+}
+
+#[derive(Default)]
+pub struct State {
+    pub section: Section,
+    pub values: AppSettings,
+    pub instructions: text_editor::Content,
+    pub hops: String,
+    pub health: HashMap<AgentId, &'static str>,
+    persisted: AppSettings,
+    saving: Option<Arc<AppSettings>>,
+}
+
+impl State {
+    pub fn new(values: AppSettings) -> Self {
+        let mut instructions = text_editor::Content::new();
+        if !values.global_instructions.is_empty() {
+            instructions.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                Arc::new(values.global_instructions.clone()),
+            )));
+        }
+        let hops = match values.default_edge_mode {
+            EdgeMode::Auto { max_hops } => max_hops,
+            _ => 3,
+        };
+        Self {
+            instructions,
+            hops: hops.to_string(),
+            persisted: values.clone(),
+            values,
+            ..Self::default()
+        }
+    }
+
+    pub fn scale(&self) -> f64 {
+        match self.values.ui_font_scale {
+            FontScale::Compact => 0.92,
+            FontScale::Default => 1.0,
+            FontScale::Large => 1.1,
+        }
+    }
+
+    pub fn writing(&self) -> bool {
+        self.saving.is_some()
+    }
+}
+
+impl App {
+    pub fn settings_diagnostics(&self) -> Task<Msg> {
+        let path = self.path.clone();
+        Task::perform(
+            async move { data::diagnostics(path).await.map(Arc::new).map_err(error) },
+            |r| Msg::Settings(Input::Environment(r)),
+        )
+    }
+
+    // Only one write at a time. A newer choice supersedes queued intermediate values.
+    fn persist_settings(&mut self) -> Task<Msg> {
+        let Some(engine) = self.engine.clone() else {
+            return Task::none();
+        };
+        if self.settings.writing() || self.settings.persisted == self.settings.values {
+            return Task::none();
+        }
+        let snapshot = Arc::new(self.settings.values.clone());
+        self.settings.saving = Some(Arc::clone(&snapshot));
+        Task::perform(
+            async move { engine.save_settings(&snapshot).await.map_err(error) },
+            |r| Msg::Settings(Input::Saved(r)),
+        )
+    }
+
+    pub fn settings_update(&mut self, input: Input) -> Task<Msg> {
+        match input {
+            Input::Section(section) => {
+                self.settings.section = section;
+                return iced::widget::scrollable::snap_to(
+                    iced::widget::scrollable::Id::new("settings-body"),
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
+            }
+            Input::Language(value) => self.settings.values.ui_language = value,
+            Input::Shortcut(value) => self.settings.values.send_shortcut = value,
+            Input::Scale(value) => self.settings.values.ui_font_scale = value,
+            Input::Theme(value) => self.settings.values.theme_preset = value,
+            Input::Instructions(edit) => {
+                self.settings.instructions.perform(edit);
+                return Task::none();
+            }
+            Input::SaveInstructions => {
+                let mut values = self.settings.values.clone();
+                values.global_instructions = composer::prompt(&self.settings.instructions);
+                if let Err(e) = values.validate() {
+                    self.notice = Some((error(e), true));
+                    return Task::none();
+                }
+                self.notice = None;
+                self.settings.values = values;
+            }
+            Input::Hops(text) => {
+                self.settings.hops = text;
+                if let Ok(max_hops @ 1..=255) = self.settings.hops.parse::<u8>() {
+                    return self.settings_update(Input::Mode(EdgeMode::Auto { max_hops }));
+                }
+                return Task::none();
+            }
+            Input::Mode(mode) => {
+                if let EdgeMode::Auto { max_hops } = mode {
+                    self.settings.hops = max_hops.to_string();
+                }
+                self.settings.values.default_edge_mode = mode;
+                self.graph.set_default(mode);
+            }
+            Input::Saved(result) => {
+                let Some(written) = self.settings.saving.take() else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(()) => self.settings.persisted = Arc::unwrap_or_clone(written),
+                    Err(e) => {
+                        self.settings.values = self.settings.persisted.clone();
+                        self.graph
+                            .set_default(self.settings.values.default_edge_mode);
+                        self.notice = Some((e, true));
+                        return Task::none();
+                    }
+                }
+            }
+            Input::NewAgent(project) => {
+                let mut form = Form::new(Dialog::Agent(None), &self.feed.data);
+                form.project = Some(project);
+                self.form = Some(form);
+                self.notice = None;
+                return Task::none();
+            }
+            Input::Refresh => {
+                return Task::batch([self.settings_diagnostics(), self.refresh_limits(None)])
+            }
+            Input::Environment(r) => {
+                match r {
+                    Ok(info) => self.diagnostics = info,
+                    Err(e) => self.notice = Some((e, true)),
+                }
+                return Task::none();
+            }
+            Input::OpenFolder => {
+                let path = self.path.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || open_folder(path))
+                            .await
+                            .map_err(|_| AppError::Cancelled)
+                            .and_then(|r| r)
+                            .map_err(error)
+                    },
+                    |r| Msg::Settings(Input::FolderOpened(r)),
+                );
+            }
+            Input::FolderOpened(r) => {
+                if let Err(e) = r {
+                    self.notice = Some((e, true));
+                }
+                return Task::none();
+            }
+        }
+        self.persist_settings()
+    }
+}
+
+fn open_folder(path: PathBuf) -> AppResult<()> {
+    let folder = std::path::absolute(path)?;
+    if !folder.is_dir() {
+        return Err(AppError::NotFound("Data folder".into()));
+    }
+    #[cfg(target_os = "windows")]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let program = "xdg-open";
+    let result = std::process::Command::new(program).arg(folder).status()?;
+    if !cfg!(windows) && !result.success() {
+        return Err(AppError::Validation(
+            "Could not open the data folder.".into(),
+        ));
+    }
+    Ok(())
+}

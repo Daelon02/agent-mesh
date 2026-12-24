@@ -62,7 +62,7 @@ impl Source {
         }
     }
 
-    async fn save(self, e: MeshOrchestrator) -> AppResult<bool> {
+    async fn save(self, e: MeshOrchestrator, lang: UiLanguage) -> AppResult<bool> {
         let bytes = self.bytes(&e).await?;
         let mut name = self.filename();
         // Older conversions only retained PNG data even for a GIF or WebP.
@@ -76,7 +76,7 @@ impl Source {
                 .into_owned();
         }
         let Some(file) = rfd::AsyncFileDialog::new()
-            .set_title("Save artifact")
+            .set_title(lang.tr("Save artifact"))
             .set_file_name(name)
             .save_file()
             .await
@@ -167,6 +167,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
 
 impl App {
     pub fn artifact_update(&mut self, input: Input) -> Task<Msg> {
+        let lang = self.language();
         match input {
             Input::Open(source) => {
                 let key = Uuid::now_v7();
@@ -233,7 +234,7 @@ impl App {
                     self.exporting = true;
                     let key = self.artifact.as_ref().map(|p| p.key);
                     return Task::perform(
-                        async move { source.save(e).await.map_err(error) },
+                        async move { source.save(e, lang).await.map_err(error) },
                         move |r| Msg::Artifact(Input::Saved(key, r)),
                     );
                 }

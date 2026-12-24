@@ -358,6 +358,14 @@ impl MeshOrchestrator {
     pub async fn list_chats(&self, agent: AgentId) -> AppResult<Vec<ChatThread>> {
         self.repo.list_chats(agent).await
     }
+    pub async fn load_settings(&self) -> AppResult<core_domain::AppSettings> {
+        self.repo.load_settings().await
+    }
+
+    pub async fn save_settings(&self, settings: &core_domain::AppSettings) -> AppResult<()> {
+        self.repo.save_settings(settings).await
+    }
+
     pub async fn draft_previews(&self) -> AppResult<Vec<(ChatId, String)>> {
         self.repo.draft_previews().await
     }

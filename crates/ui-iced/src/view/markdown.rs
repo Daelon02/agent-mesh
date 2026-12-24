@@ -171,9 +171,9 @@ fn parse(input: &str) -> Vec<Block> {
     blocks
 }
 
-fn card(language: String, body: String) -> Ui<'static> {
+fn card(lang: UiLanguage, language: String, body: String) -> Ui<'static> {
     let copy = button(
-        row![icon(Icon::Copy, MUTED), text("Copy").size(13)]
+        row![icon(Icon::Copy, MUTED), text(lang.tr("Copy")).size(13)]
             .align_y(Center)
             .spacing(5),
     )
@@ -181,7 +181,16 @@ fn card(language: String, body: String) -> Ui<'static> {
     .padding([4, 7])
     .on_press(Msg::CopyCode(body.as_str().into()));
     let header = row![
-        text(short(&language, 30)).color(MUTED).size(13),
+        text(short(
+            if language == "Code" {
+                lang.tr("Code")
+            } else {
+                &language
+            },
+            30
+        ))
+        .color(MUTED)
+        .size(13),
         horizontal_space(),
         copy
     ]
@@ -204,12 +213,12 @@ fn card(language: String, body: String) -> Ui<'static> {
         .into()
 }
 
-pub(super) fn render(input: &str) -> Ui<'static> {
+pub(super) fn render(lang: UiLanguage, input: &str) -> Ui<'static> {
     let mut body = column![].spacing(9).width(Fill);
     for block in parse(input) {
         let element: Ui<'static> = match block {
             Block::Rule => iced::widget::horizontal_rule(8).into(),
-            Block::Code { language, body } => card(language, body),
+            Block::Code { language, body } => card(lang, language, body),
             Block::Text(p) => {
                 let size = match p.heading {
                     Some(HeadingLevel::H1) => 23,

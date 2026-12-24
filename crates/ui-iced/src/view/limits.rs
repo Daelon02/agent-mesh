@@ -21,9 +21,14 @@ impl Limits {
             };
             let track = progress_bar(0.0..=1.0, percent.unwrap_or_default())
                 .height(3)
-                .style(move |_| progress_bar::Style {
+                .style(move |theme: &Theme| progress_bar::Style {
                     background: LINE.into(),
-                    bar: if color == AMBER { AMBER } else { ACCENT }.into(),
+                    bar: if color == AMBER {
+                        AMBER
+                    } else {
+                        theme.palette().primary
+                    }
+                    .into(),
                     border: Border::default().rounded(2),
                 });
             let label = column![
@@ -55,20 +60,24 @@ pub fn subscription() -> Subscription<Msg> {
     })
 }
 
-fn summary(report: &Usage, source: Source) -> Ui<'static> {
+pub(super) fn summary(lang: UiLanguage, report: &Usage, source: Source) -> Ui<'static> {
     let mut body = column![].spacing(12);
     if let Some(plan) = &report.plan {
         body = body.push(row![
-            note("Plan"),
+            note(lang.tr("Plan")),
             horizontal_space(),
             title(short(plan, 24), 14)
         ]);
     }
     for limit in &report.limits {
         let label = match limit.left {
-            Remaining::Percent(p) => format!("{p:.1}% left").replace(".0%", "%"),
-            Remaining::Count(left, Some(total)) => format!("{left} / {total} left"),
-            Remaining::Count(left, None) => format!("{left} left"),
+            Remaining::Percent(p) => {
+                localized!(lang, "{p:.1}% left", "Залишилось {p:.1}%").replace(".0%", "%")
+            }
+            Remaining::Count(left, Some(total)) => {
+                localized!(lang, "{left} / {total} left", "Залишилось {left} з {total}")
+            }
+            Remaining::Count(left, None) => localized!(lang, "{left} left", "Залишилось {left}"),
         };
         body = body.push(
             row![
@@ -79,43 +88,61 @@ fn summary(report: &Usage, source: Source) -> Ui<'static> {
             .align_y(Center),
         );
         if let Some(value) = limit.left.fraction() {
-            body = body.push(progress_bar(0.0..=1.0, value).height(5).style(move |_| {
-                progress_bar::Style {
-                    background: LINE.into(),
-                    bar: if value <= 0.15 { AMBER } else { ACCENT }.into(),
-                    border: Border::default().rounded(3),
-                }
-            }));
+            body = body.push(progress_bar(0.0..=1.0, value).height(5).style(
+                move |theme: &Theme| {
+                    progress_bar::Style {
+                        background: LINE.into(),
+                        bar: if value <= 0.15 {
+                            AMBER
+                        } else {
+                            theme.palette().primary
+                        }
+                        .into(),
+                        border: Border::default().rounded(3),
+                    }
+                },
+            ));
         }
         if let Some(reset) = &limit.reset {
-            body = body.push(note(format!("Resets {reset}")));
+            body = body.push(note(localized!(
+                lang,
+                "Resets {reset}",
+                "Оновлення {reset}"
+            )));
         }
     }
     if let Some(credits) = report.credits {
         body = body.push(row![
-            note("Credits"),
+            note(lang.tr("Credits")),
             horizontal_space(),
             title(format!("{credits}"), 14)
         ]);
     }
     if report.limits.is_empty() {
         let reason = match source {
-            Source::Claude => "No quota reported yet. Claude Code may send limits during a reply.",
-            _ => "This connection did not report remaining limits.",
+            Source::Claude => {
+                lang.tr("No quota reported yet. Claude Code may send limits during a reply.")
+            }
+            _ => lang.tr("This connection did not report remaining limits."),
         };
         body = body.push(note(reason));
     }
     body.into()
 }
 
-pub(super) fn popup<'a>(limits: &Limits, source: Source, base: impl Into<Ui<'a>>) -> Ui<'a> {
+pub(super) fn popup<'a>(
+    lang: UiLanguage,
+    limits: &Limits,
+    source: Source,
+    base: impl Into<Ui<'a>>,
+) -> Ui<'a> {
     let dismiss = iced::widget::mouse_area(iced::widget::Space::new(Fill, Fill))
         .on_press(Msg::Limits(Input::Close))
         .on_right_press(Msg::Limits(Input::Close));
     let mut body = column![row![
-        title("Usage limits", 16),
+        title(lang.tr("Usage limits"), 16),
         horizontal_space(),
-        icon_button(Icon::Close, "Close", Msg::Limits(Input::Close))
+        icon_button(Icon::Close, lang.tr("Close"), Msg::Limits(Input::Close))
     ]
     .align_y(Center)]
     .spacing(12);
@@ -137,18 +164,18 @@ pub(super) fn popup<'a>(limits: &Limits, source: Source, base: impl Into<Ui<'a>>
     body = body.push(tabs).push(iced::widget::horizontal_rule(1));
     if source == Source::Codex {
         body = body.push(note(
-            "Uses the account signed in to Codex on this computer.",
+            lang.tr("Uses the account signed in to Codex on this computer."),
         ));
     }
     if entry.loading() {
-        body = body.push(note("Checking limits…"));
+        body = body.push(note(lang.tr("Checking limits…")));
     }
     body = match &entry.result {
         None => body,
-        Some(Err(message)) => body.push(text(*message).size(14).color(AMBER)),
+        Some(Err(message)) => body.push(text(lang.tr(message)).size(14).color(AMBER)),
         Some(Ok(report)) => body.push(
             container(scrollable(
-                container(summary(report, source)).padding(iced::Padding::default().right(9)),
+                container(summary(lang, report, source)).padding(iced::Padding::default().right(9)),
             ))
             .max_height(265),
         ),
@@ -156,9 +183,9 @@ pub(super) fn popup<'a>(limits: &Limits, source: Source, base: impl Into<Ui<'a>>
     let mut actions = row![
         link(
             if source == Source::Antigravity {
-                "Plans & usage"
+                lang.tr("Plans & usage")
             } else {
-                "Manage usage"
+                lang.tr("Manage usage")
             },
             Msg::Limits(Input::Manage)
         ),
@@ -166,7 +193,7 @@ pub(super) fn popup<'a>(limits: &Limits, source: Source, base: impl Into<Ui<'a>>
     ]
     .align_y(Center);
     if !entry.loading() {
-        actions = actions.push(soft("Refresh", Msg::Limits(Input::Refresh)));
+        actions = actions.push(soft(lang.tr("Refresh"), Msg::Limits(Input::Refresh)));
     }
     let menu = container(body.push(iced::widget::horizontal_rule(1)).push(actions))
         .padding(14)

@@ -258,7 +258,9 @@ async fn manual_delivery_uses_the_visible_peer_even_with_a_newer_chat() -> AppRe
         edge.id,
         data.visible_target(edge.target_agent_id),
     );
-    action.run(engine.clone(), std::env::temp_dir()).await?;
+    action
+        .run(engine.clone(), std::env::temp_dir(), UiLanguage::English)
+        .await?;
     engine.wait_idle().await;
     assert!(engine.list_messages(newer.id).await?.is_empty());
     assert_eq!(engine.list_messages(PEER).await?.len(), 4);
@@ -307,7 +309,7 @@ async fn camera_roundtrip_zoom_anchor_hit_testing_and_project_switch() -> AppRes
     assert!(cam.world(screen).distance(p) < 0.001);
     let zoomed = cam.zoom(screen, 0.48);
     assert!(zoomed.world(screen).distance(p) < 0.001);
-    let all = Board::new(&d, &g);
+    let all = Board::new(UiLanguage::English, &d, &g);
     assert_eq!(all.positions.len(), 3);
     assert_eq!(all.hit(zoomed, screen), Some(B));
     assert_eq!(all.hit(cam, cam.screen(Point::new(260., 40.))), None);
@@ -315,7 +317,7 @@ async fn camera_roundtrip_zoom_anchor_hit_testing_and_project_switch() -> AppRes
         .project
         .ok_or_else(|| AppError::NotFound("project".into()))?;
     g.switch(GraphScope::Project(ws));
-    let local = Board::new(&d, &g);
+    let local = Board::new(UiLanguage::English, &d, &g);
     assert_eq!(local.positions.len(), 2);
     assert!(!local.positions.contains_key(&C));
     assert_eq!(
@@ -348,7 +350,7 @@ async fn canvas_click_opens_agent_and_only_release_writes_project_coordinates() 
         camera: Some(cam),
         ..Graph::default()
     };
-    let board = Board::new(&data, &g);
+    let board = Board::new(UiLanguage::English, &data, &g);
     let bounds = iced::Rectangle::new(Point::new(10., 85.), Size::new(1500., 750.));
     let local = cam.screen(board.positions[&C] + Vector::new(30., 20.));
     let start = bounds.position() + Vector::new(local.x, local.y);
@@ -389,7 +391,7 @@ async fn canvas_click_opens_agent_and_only_release_writes_project_coordinates() 
     };
     assert_eq!(id, C);
     Action::Position(id, p)
-        .run(engine.clone(), std::env::temp_dir())
+        .run(engine.clone(), std::env::temp_dir(), UiLanguage::English)
         .await?;
     let saved = engine.get_agent(C).await?;
     assert_eq!((saved.canvas_x, saved.canvas_y), (40., 20.));
@@ -457,7 +459,7 @@ async fn login_updates_models_and_prevents_duplicate_browser_windows() -> AppRes
     let _ = app.update(Msg::Run(Action::Login(B)));
     assert_eq!(app.signing_in.len(), 1);
     let result = Action::Login(B)
-        .run(engine.clone(), dir.path().to_owned())
+        .run(engine.clone(), dir.path().to_owned(), UiLanguage::English)
         .await?;
     let _ = app.update(Msg::LoginDone(B, Ok(result)));
     assert!(app.signing_in.is_empty());
@@ -474,7 +476,7 @@ async fn login_updates_models_and_prevents_duplicate_browser_windows() -> AppRes
         .as_ref()
         .is_some_and(|(text, _)| text.contains("signed in")));
     let result = Action::Login(C)
-        .run(engine.clone(), dir.path().to_owned())
+        .run(engine.clone(), dir.path().to_owned(), UiLanguage::English)
         .await?;
     assert!(matches!(result, Effect::Notice(_)));
     assert_eq!(
@@ -498,7 +500,7 @@ async fn startup_uses_the_supplied_directory_and_reopens_database() -> AppResult
     assert_eq!(e.get_workspace(ws.id).await?, ws);
     for file in ["info.log", "warning.log", "error.log"] {
         assert!(path.join("logs").join(file).is_file());
-        data::diagnostics(path.clone(), file, 50).await?;
+        data::log_tail(path.clone(), file, 50).await?;
     }
     Ok(())
 }
@@ -512,7 +514,7 @@ fn capture(app: &App, w: u32, h: u32, name: &str) -> AppResult<()> {
     let size = Size::new(w as f32, h as f32);
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
     let mut ui = UserInterface::build(app.view(), size, Default::default(), &mut renderer);
-    let theme = view::theme();
+    let theme = view::theme(app.settings.values.theme_preset);
     let _interaction = ui.draw(
         &mut renderer,
         &theme,
@@ -1122,7 +1124,7 @@ fn check_menu_paint(
     let size = Size::new(width as f32, height as f32);
     let viewport = Viewport::with_physical_size(Size::new(width, height), 1.);
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
-    let theme = view::theme();
+    let theme = view::theme(app.settings.values.theme_preset);
     let style = iced_widget::core::renderer::Style {
         text_color: theme.palette().text,
     };
@@ -1408,7 +1410,7 @@ async fn verify_viewer(app: &mut App, target: viewer::Target) -> AppResult<()> {
     let size = Size::new(1060., 690.);
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
     let mut ui = UserInterface::build(app.view(), size, Default::default(), &mut renderer);
-    let theme = view::theme();
+    let theme = view::theme(app.settings.values.theme_preset);
     let pointer = iced::mouse::Cursor::Available(Point::new(530., 360.));
     let mut draw = |wheel: f32| -> AppResult<usize> {
         if wheel != 0. {
@@ -1855,6 +1857,7 @@ fn physical_shortcuts_are_layout_independent_and_palette_owns_navigation() {
         (Code::Digit2, Tab::Inbox),
         (Code::Digit3, Tab::Graph),
         (Code::Digit4, Tab::Logs),
+        (Code::Comma, Tab::Settings),
     ] {
         assert!(matches!(ctrl(code,false),Some(Msg::Tab(t)) if tab == t));
         assert!(ctrl(code, true).is_none());
@@ -1891,6 +1894,7 @@ async fn command_palette_search_keys_and_modal_dismissal() -> AppResult<()> {
     assert!(app.palette.as_ref().is_some_and(|p| p.selected == 0));
     for (query, command) in [
         ("refresh", Command::Refresh),
+        ("open settings", Command::Open(Tab::Settings)),
         ("launch", Command::Chat(CHAT)),
         ("Reviewer", Command::Agent(B)),
         ("Editor", Command::Agent(C)),
@@ -2817,5 +2821,174 @@ async fn busy_draft_prevents_the_entire_batch_and_retry_clears_both_panes() -> A
     assert!(app.nav.checked_drafts.is_empty());
     assert!(e.draft_previews().await?.is_empty());
     assert_eq!(app.selection.split, Some(PEER));
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_sections_render_and_changes_survive_reload() -> AppResult<()> {
+    use settings::{Input, Section};
+    let (engine, selection) = fixture().await?;
+    let dir = tempfile::tempdir()?;
+    let (mut app, _) = App::boot(dir.path().to_owned());
+    let _ = app.update(Msg::Ready(Ok((
+        engine.clone(),
+        engine.load_settings().await?,
+    ))));
+    app.loading = false;
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(
+        Data::load(&engine, selection).await?,
+    ))));
+    let _ = app.update(Msg::Command(palette::Command::Open(Tab::Settings)));
+    assert!(app.tab == Tab::Settings);
+    app.diagnostics = Arc::new(Diagnostics {
+        connections: vec![
+            (ProviderKind::ChatGpt, true),
+            (ProviderKind::Gemini, true),
+            (ProviderKind::ClaudeDesktop, false),
+        ],
+        ..Diagnostics::default()
+    });
+    let _ = app.update(Msg::Settings(Input::Instructions(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new(
+            "Use metric units.\nKeep examples short.".into(),
+        ))),
+    )));
+    let save = app.update(Msg::Settings(Input::SaveInstructions));
+    let _ = app.update(result_of(save).await?);
+    let report = Arc::new(engine.agent_usage(A).await?);
+    for source in [limits::Source::Codex, limits::Source::Claude] {
+        let key = app.limits.request_id(source)?;
+        let _ = app.update(Msg::Limits(limits::Input::Loaded(
+            source,
+            key,
+            Ok(report.clone()),
+        )));
+    }
+    for (section, shot) in [
+        (Section::General, "general"),
+        (Section::Appearance, "appearance"),
+        (Section::Accounts, "accounts"),
+        (Section::Routing, "routing"),
+        (Section::Agents, "agents"),
+        (Section::Storage, "storage"),
+    ] {
+        let _ = app.update(Msg::Settings(Input::Section(section)));
+        if section == Section::Routing {
+            let set = app.update(Msg::Settings(Input::Mode(EdgeMode::Auto { max_hops: 5 })));
+            let _ = app.update(result_of(set).await?);
+        }
+        render(&app, 1060, 690)?;
+        capture(&app, 1320, 840, shot)?;
+    }
+    let _ = app.update(Msg::Settings(Input::Section(Section::Appearance)));
+    let first = app.update(Msg::Settings(Input::Shortcut(SendShortcut::CtrlEnter)));
+    let mut colors = Vec::new();
+    for preset in [
+        ThemePreset::GraphiteTeal,
+        ThemePreset::MinimalMono,
+        ThemePreset::ObsidianAmber,
+        ThemePreset::Nord,
+    ] {
+        let _ = app.update(Msg::Settings(Input::Theme(preset)));
+        let accent = view::theme(app.settings.values.theme_preset)
+            .palette()
+            .primary;
+        assert!(!colors.contains(&accent));
+        colors.push(accent);
+        render(&app, 1060, 690)?;
+    }
+    let _ = app.update(Msg::Settings(Input::Scale(FontScale::Large)));
+    assert!(app.settings.scale() > 1.);
+    let queued = app.update(result_of(first).await?);
+    let _ = app.update(result_of(queued).await?);
+    assert!(!app.settings.writing());
+    capture(&app, 964, 627, "nord")?;
+    let saved = engine.load_settings().await?;
+    assert_eq!(saved.ui_font_scale, FontScale::Large);
+    assert_eq!(saved.theme_preset, ThemePreset::Nord);
+    assert_eq!(saved.send_shortcut, SendShortcut::CtrlEnter);
+    assert_eq!(
+        saved.global_instructions,
+        "Use metric units.\nKeep examples short."
+    );
+    let old = &app.feed.data.graph.edges[0];
+    let (id, mode) = (old.id, old.mode);
+    let _ = app.update(Msg::EditEdge(Some(id)));
+    assert_eq!(app.graph.editor.mode, mode);
+    let _ = app.update(Msg::EditEdge(None));
+    assert_eq!(app.graph.editor.mode, EdgeMode::Auto { max_hops: 5 });
+    assert_eq!(app.graph.editor.hops, "5");
+    let other = engine.get_agent(C).await?.workspace_id;
+    let _ = app.update(Msg::Settings(Input::NewAgent(other)));
+    assert_eq!(app.form.as_ref().and_then(|f| f.project), Some(other));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::Open(Dialog::Agent(Some(C))));
+    assert_eq!(app.form.as_ref().and_then(|f| f.project), Some(other));
+    Ok(())
+}
+
+#[tokio::test]
+async fn language_changes_immediately_and_survives_reopening() -> AppResult<()> {
+    use settings::{Input, Section};
+    let (engine, mut selection) = fixture().await?;
+    let dir = tempfile::tempdir()?;
+    let (mut app, _) = App::boot(dir.path().to_owned());
+    app.engine = Some(engine.clone());
+    selection.split = None;
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(
+        Data::load(&engine, selection).await?,
+    ))));
+    assert_eq!(app.language(), UiLanguage::English);
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    let save = app.update(Msg::Settings(Input::Language(UiLanguage::Ukrainian)));
+    assert_eq!(app.language().tr("Settings"), "Налаштування");
+    assert_eq!(app.language().tr("Drafts"), "Чернетки");
+    assert_eq!(app.language().tr("Open Settings"), "Відкрити налаштування");
+    assert_eq!(
+        engine.load_settings().await?.ui_language,
+        UiLanguage::English
+    );
+    let _ = app.update(result_of(save).await?);
+    for (section, name) in [
+        (Section::General, "general-uk"),
+        (Section::Appearance, "appearance-uk"),
+        (Section::Accounts, "accounts-uk"),
+        (Section::Routing, "routing-uk"),
+        (Section::Agents, "agents-uk"),
+        (Section::Storage, "storage-uk"),
+    ] {
+        let _ = app.update(Msg::Settings(Input::Section(section)));
+        capture(&app, 1060, 690, name)?;
+    }
+    for (tab, name) in [
+        (Tab::Chats, "chats-uk"),
+        (Tab::Inbox, "inbox-uk"),
+        (Tab::Graph, "graph-uk"),
+        (Tab::Logs, "logs-uk"),
+    ] {
+        let _ = app.update(Msg::Tab(tab));
+        capture(&app, 1060, 690, name)?;
+    }
+    let _ = app.update(Msg::Palette(palette::Input::Toggle));
+    let _ = app.update(Msg::Palette(palette::Input::Search("НАЛАШТУВАННЯ".into())));
+    assert!(app.palette.as_ref().is_some_and(|p| p
+        .items
+        .iter()
+        .any(|item| item.title == "Відкрити налаштування")));
+    let _ = app.update(Msg::Palette(palette::Input::Enter));
+    assert!(app.tab == Tab::Settings);
+    let (mut reopened, _) = App::boot(dir.path().to_owned());
+    let _ = reopened.update(Msg::Ready(Ok((
+        engine.clone(),
+        engine.load_settings().await?,
+    ))));
+    assert_eq!(reopened.language(), UiLanguage::Ukrainian);
+    let save = reopened.update(Msg::Settings(Input::Language(UiLanguage::English)));
+    assert_eq!(reopened.language().tr("Settings"), "Settings");
+    let _ = reopened.update(result_of(save).await?);
+    assert_eq!(
+        engine.load_settings().await?.ui_language,
+        UiLanguage::English
+    );
     Ok(())
 }

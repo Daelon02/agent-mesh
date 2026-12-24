@@ -40,6 +40,7 @@ pub enum Input {
     Refresh,
     Loaded(Source, Uuid, Result<Arc<Usage>, &'static str>),
     Manage,
+    Plan(Source),
     BrowserFailed,
     Close,
 }
@@ -255,14 +256,17 @@ impl App {
             }
             Input::Manage => {
                 if let Some(source) = self.limits.panel.take() {
-                    return Task::perform(providers::usage::manage(source), |r| r).then(|result| {
-                        if result.is_err() {
-                            Task::done(Msg::Limits(Input::BrowserFailed))
-                        } else {
-                            Task::none()
-                        }
-                    });
+                    return self.limits_update(Input::Plan(source));
                 }
+            }
+            Input::Plan(source) => {
+                return Task::perform(providers::usage::manage(source), |r| r).then(|result| {
+                    if result.is_err() {
+                        Task::done(Msg::Limits(Input::BrowserFailed))
+                    } else {
+                        Task::none()
+                    }
+                });
             }
             Input::BrowserFailed => {
                 self.notice = Some(("Cannot open the usage page.".into(), true))

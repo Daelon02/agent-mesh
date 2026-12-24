@@ -167,6 +167,32 @@ enum EdgeWrite {
 
 #[async_trait]
 impl MeshRepository for SqliteRepository {
+    async fn load_settings(&self) -> AppResult<core_domain::AppSettings> {
+        let json: Option<String> =
+            sqlx::query_scalar("SELECT value_json FROM app_settings WHERE key = ?")
+                .bind("app")
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        let Some(json) = json else {
+            return Ok(Default::default());
+        };
+        let settings: core_domain::AppSettings = serde_json::from_str(&json)
+            .map_err(|_| AppError::Storage("Invalid application settings".into()))?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    async fn save_settings(&self, settings: &core_domain::AppSettings) -> AppResult<()> {
+        settings.validate()?;
+        sqlx::query("INSERT INTO app_settings(key, value_json, updated_at) VALUES (?, ?, ?)
+                     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at")
+            .bind("app").bind(encode(settings)?)
+            .bind((time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64)
+            .execute(&self.pool).await.map_err(db)?;
+        Ok(())
+    }
+
     async fn message_links(&self, chat: ChatId) -> AppResult<Vec<crate::MessageLink>> {
         // Both branches start from the selected chat instead of scanning all deliveries.
         sqlx::query("WITH pairs AS (

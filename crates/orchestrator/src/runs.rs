@@ -299,8 +299,13 @@ impl MeshOrchestrator {
                 request.history = history(messages, imported);
             }
         }
-        request.system_prompt =
-            (!job.agent.system_prompt.is_empty()).then(|| job.agent.system_prompt.to_owned());
+        let rules = self.load_settings().await?.global_instructions;
+        let system = [rules.as_str(), job.agent.system_prompt.as_str()]
+            .into_iter()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        request.system_prompt = (!system.is_empty()).then_some(system);
         request.external_thread_id = job.chat.external_thread_id.to_owned();
         request.model = job.agent.selected_model.to_owned();
         request.events = Some(tx);

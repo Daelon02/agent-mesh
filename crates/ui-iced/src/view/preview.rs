@@ -12,66 +12,91 @@ fn page(value: &str, index: usize) -> (&str, usize, usize) {
     (&value[from..to], page, count)
 }
 
-pub(super) fn overlay<'a>(p: &'a Preview, base: impl Into<Ui<'a>>, saving: bool) -> Ui<'a> {
+pub(super) fn overlay<'a>(
+    lang: UiLanguage,
+    p: &'a Preview,
+    base: impl Into<Ui<'a>>,
+    saving: bool,
+) -> Ui<'a> {
     let code = matches!(p.source, Source::Code { .. });
     let name = p.source.filename();
     let kind = match &p.source {
-        Source::Code { label, .. } => format!("Code  ·  {}", short(label, 34)),
+        Source::Code { label, .. } => {
+            localized!(lang, "Code  ·  {}", "Код  ·  {}", short(label, 34))
+        }
         Source::File { .. }
             if name.to_lowercase().ends_with(".pdf") || name.to_lowercase().ends_with(".docx") =>
         {
-            "Document  ·  Extracted text".into()
+            lang.tr("Document  ·  Extracted text").into()
         }
-        _ => "Document".into(),
+        _ => lang.tr("Document").into(),
     };
     let header = row![
         badge(kind, if code { MANUAL } else { ACCENT }),
         title(short(&name, 42), 17),
         horizontal_space(),
-        icon_button(Icon::Close, "Close · Esc", Msg::Close)
+        icon_button(Icon::Close, lang.tr("Close · Esc"), Msg::Close)
     ]
     .spacing(12)
     .align_y(Center);
     let mut bar = row![].spacing(9).align_y(Center);
     let body: Ui<'_> = match &p.content {
-        Content::Loading => container(note("Opening document…")).center(Fill).into(),
+        Content::Loading => container(note(lang.tr("Opening document…")))
+            .center(Fill)
+            .into(),
         Content::Unavailable(reason) => {
             bar = bar
                 .push(horizontal_space())
-                .push(soft("Copy name", Msg::CopyCode(Arc::from(name))));
-            container(note(reason)).padding(28).center(Fill).into()
+                .push(soft(lang.tr("Copy name"), Msg::CopyCode(Arc::from(name))));
+            container(note(lang.tr(reason)))
+                .padding(28)
+                .center(Fill)
+                .into()
         }
         Content::Text(full) => {
             let (value, index, count) = page(full, p.page);
             if count > 1 {
                 if index > 0 {
-                    bar = bar.push(soft("Previous", Msg::Artifact(Input::Page(index - 1))));
+                    bar = bar.push(soft(
+                        lang.tr("Previous"),
+                        Msg::Artifact(Input::Page(index - 1)),
+                    ));
                 }
                 bar = bar.push(note(format!("{} / {count}", index + 1)));
                 if index + 1 < count {
-                    bar = bar.push(soft("Next", Msg::Artifact(Input::Page(index + 1))));
+                    bar = bar.push(soft(lang.tr("Next"), Msg::Artifact(Input::Page(index + 1))));
                 }
             } else {
                 let len = full.lines().count();
-                bar = bar.push(note(format!(
-                    "{len} {}",
-                    if len == 1 { "line" } else { "lines" }
-                )));
+                bar = bar.push(note(match lang {
+                    UiLanguage::English => {
+                        format!("{len} {}", if len == 1 { "line" } else { "lines" })
+                    }
+                    UiLanguage::Ukrainian => format!("Рядків: {len}"),
+                }));
             }
             bar = bar.push(horizontal_space());
             if let Some((value, failed)) = &p.status {
-                bar = bar.push(text(short(value, 34)).size(13).color(if *failed {
-                    RED
-                } else {
-                    ACCENT
-                }));
+                bar = bar.push(
+                    text(short(&lang.notice(value), 34))
+                        .size(13)
+                        .color(if *failed { RED } else { ACCENT }),
+                );
             }
             bar = bar.push(soft(
-                if code { "Copy code" } else { "Copy text" },
+                if code {
+                    lang.tr("Copy code")
+                } else {
+                    lang.tr("Copy text")
+                },
                 Msg::CopyCode(Arc::clone(full)),
             ));
             bar = bar.push(action(
-                if saving { "Saving…" } else { "Save as…" },
+                if saving {
+                    lang.tr("Saving…")
+                } else {
+                    lang.tr("Save as…")
+                },
                 Msg::Artifact(Input::Save(p.source.clone())),
             ));
             let block = text(value)

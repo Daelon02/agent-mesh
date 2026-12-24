@@ -36,6 +36,7 @@ const ACTIONS: &[(Command, &str, &str)] = &[
     (Command::Open(Tab::Inbox), "Open Inbox", "Ctrl+2"),
     (Command::Open(Tab::Graph), "Open Graph", "Ctrl+3"),
     (Command::Open(Tab::Logs), "Open Logs", "Ctrl+4"),
+    (Command::Open(Tab::Settings), "Open Settings", "Ctrl+,"),
     (Command::Split, "Toggle Split View", "Ctrl+\\"),
     (Command::Refresh, "Refresh Models", ""),
 ];
@@ -65,7 +66,7 @@ pub struct Palette {
 
 impl Palette {
     // Rebuild only on input or directory changes, never for token deltas.
-    pub fn refresh(&mut self, d: &Data) {
+    pub fn refresh(&mut self, d: &Data, lang: UiLanguage) {
         let current = self.items.get(self.selected).map(|i| i.command);
         self.items.clear();
         let query = self.query.to_lowercase();
@@ -83,14 +84,14 @@ impl Palette {
             });
         };
         for &(cmd, title, hint) in ACTIONS {
-            add(cmd, title, hint);
+            add(cmd, lang.tr(title), hint);
         }
         for chat in &d.chats {
             if let Some(agent) = d.agent(chat.agent_id) {
                 let model = d
                     .model(chat.id)
                     .or(agent.selected_model.as_ref())
-                    .map_or("Default", |m| m.0.as_str());
+                    .map_or(lang.tr("Default"), |m| m.0.as_str());
                 let detail = format!(
                     "{} · {} · {}",
                     agent.name,
@@ -109,7 +110,11 @@ impl Palette {
             );
         }
         for project in &d.graph.workspaces {
-            add(Command::Project(project.id), &project.name, "Project");
+            add(
+                Command::Project(project.id),
+                &project.name,
+                lang.tr("Project"),
+            );
         }
         self.selected = current
             .and_then(|cmd| self.items.iter().position(|i| i.command == cmd))
@@ -127,7 +132,7 @@ impl App {
     pub fn palette_input(&mut self, input: Input) -> Task<Msg> {
         if matches!(input, Input::Toggle) && self.palette.is_none() {
             let mut menu = Palette::default();
-            menu.refresh(&self.feed.data);
+            menu.refresh(&self.feed.data, self.settings.values.ui_language);
             self.palette = Some(menu);
             return text_input::focus(text_input::Id::new(FIELD));
         }
@@ -139,7 +144,7 @@ impl App {
             Input::Toggle | Input::Close => self.palette = None,
             Input::Search(q) => {
                 menu.query = q;
-                menu.refresh(&self.feed.data);
+                menu.refresh(&self.feed.data, self.settings.values.ui_language);
                 menu.selected = 0;
             }
             Input::Up => {

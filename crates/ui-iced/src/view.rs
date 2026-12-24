@@ -9,6 +9,7 @@ pub(crate) mod markdown;
 mod preview;
 pub(crate) use inspector::InspectorTab;
 mod model;
+mod preferences;
 mod rail;
 mod shell;
 use iced::{
@@ -38,26 +39,42 @@ const RAISED: Color = color!(0x252830);
 const SELECTED: Color = RAISED;
 const COMPOSER: Color = color!(0x1d1f25);
 
-pub fn theme() -> Theme {
-    Theme::custom_with_fn(
-        "Graphite".into(),
-        iced::theme::Palette {
-            background: BG,
-            text: TEXT,
-            primary: ACCENT,
-            success: ACCENT,
-            danger: RED,
-        },
-        |palette| {
-            let mut theme = iced::theme::palette::Extended::generate(palette);
-            theme.background.weak.color = PANEL;
-            theme.background.strong.color = LINE;
-            theme.secondary.base.color = RAISED;
-            theme.primary.strong.color = RAISED;
-            theme.primary.strong.text = ACCENT;
-            theme
-        },
-    )
+pub fn palette(preset: ThemePreset) -> iced::theme::Palette {
+    let (background, primary) = match preset {
+        ThemePreset::GraphiteTeal => (BG, ACCENT),
+        ThemePreset::ObsidianAmber => (color!(0x110f0e), color!(0xffba69)),
+        ThemePreset::MinimalMono => (color!(0x101010), color!(0xf1f1f1)),
+        ThemePreset::Nord => (color!(0x202738), color!(0x88c0ed)),
+    };
+    iced::theme::Palette {
+        background,
+        primary,
+        text: TEXT,
+        success: primary,
+        danger: RED,
+    }
+}
+
+fn tint(theme: &Theme, color: Color) -> Color {
+    if color == ACCENT {
+        theme.palette().primary
+    } else if color == BG {
+        theme.palette().background
+    } else {
+        color
+    }
+}
+
+pub fn theme(preset: ThemePreset) -> Theme {
+    Theme::custom_with_fn(format!("{preset:?}"), palette(preset), |palette| {
+        let mut theme = iced::theme::palette::Extended::generate(palette);
+        theme.background.weak.color = PANEL;
+        theme.background.strong.color = LINE;
+        theme.secondary.base.color = RAISED;
+        theme.primary.strong.color = RAISED;
+        theme.primary.strong.text = palette.primary;
+        theme
+    })
 }
 pub fn short(s: &str, max: usize) -> String {
     if s.chars().count() > max {
@@ -74,26 +91,34 @@ pub fn provider(p: ProviderKind) -> &'static str {
         ProviderKind::Gemini => "Gemini",
     }
 }
-fn login_status(stage: LoginStage, kind: ProviderKind) -> String {
+fn login_status(lang: UiLanguage, stage: LoginStage, kind: ProviderKind) -> String {
     let cli = if kind == ProviderKind::Gemini {
         "Antigravity CLI"
     } else {
         "Claude Code"
     };
     match stage {
-        LoginStage::CheckingClient => format!("Checking {cli}…"),
-        LoginStage::DownloadPercent(n) => format!("Downloading {cli} · {n}%"),
-        LoginStage::Downloading => format!("Downloading {cli}…"),
-        LoginStage::Verifying => format!("Verifying and installing {cli}…"),
+        LoginStage::CheckingClient => localized!(lang, "Checking {cli}…", "Перевіряємо {cli}…"),
+        LoginStage::DownloadPercent(n) => localized!(
+            lang,
+            "Downloading {cli} · {n}%",
+            "Завантажуємо {cli} · {n}%"
+        ),
+        LoginStage::Downloading => localized!(lang, "Downloading {cli}…", "Завантажуємо {cli}…"),
+        LoginStage::Verifying => localized!(
+            lang,
+            "Verifying and installing {cli}…",
+            "Перевіряємо та встановлюємо {cli}…"
+        ),
         LoginStage::Browser if kind == ProviderKind::ClaudeDesktop => {
-            "Claude Code · Pro, Max or Ultra required".into()
+            lang.tr("Claude Code · Pro, Max or Ultra required").into()
         }
-        LoginStage::Browser => "Waiting for browser sign-in…".into(),
-        LoginStage::CheckingAccount => "Checking subscription…".into(),
-        LoginStage::LoadingModels => "Loading models…".into(),
+        LoginStage::Browser => lang.tr("Waiting for browser sign-in…").into(),
+        LoginStage::CheckingAccount => lang.tr("Checking subscription…").into(),
+        LoginStage::LoadingModels => lang.tr("Loading models…").into(),
     }
 }
-fn file_card(card: &attachments::Card, target: viewer::Target) -> Ui<'static> {
+fn file_card(lang: UiLanguage, card: &attachments::Card, target: viewer::Target) -> Ui<'static> {
     let remove = match target {
         viewer::Target::Draft(id, index) => {
             Some(Msg::Attach(attachments::Input::Remove(id, index)))
@@ -101,9 +126,9 @@ fn file_card(card: &attachments::Card, target: viewer::Target) -> Ui<'static> {
         viewer::Target::Sent(..) => None,
     };
     let size = if card.size >= 1024 * 1024 {
-        format!("{:.1} MB", card.size as f32 / 1_048_576.)
+        localized!(lang, "{:.1} MB", "{:.1} МБ", card.size as f32 / 1_048_576.)
     } else {
-        format!("{} KB", card.size.div_ceil(1024))
+        localized!(lang, "{} KB", "{} КБ", card.size.div_ceil(1024))
     };
     let mut content = row![].align_y(Center).spacing(8);
     if let Some(handle) = &card.image {
@@ -130,7 +155,7 @@ fn file_card(card: &attachments::Card, target: viewer::Target) -> Ui<'static> {
         .spacing(3),
     );
     if let Some(msg) = remove {
-        content = content.push(icon_button(Icon::Close, "Remove attachment", msg));
+        content = content.push(icon_button(Icon::Close, lang.tr("Remove attachment"), msg));
     }
     container(content)
         .padding([5, 8])
@@ -140,10 +165,12 @@ fn file_card(card: &attachments::Card, target: viewer::Target) -> Ui<'static> {
         .into()
 }
 
-fn image_viewer(viewer: &viewer::Viewer) -> Ui<'_> {
+fn image_viewer(lang: UiLanguage, viewer: &viewer::Viewer) -> Ui<'_> {
     let (info, handle) = match &viewer.display {
-        viewer::Display::Loading => ("Loading image…".to_owned(), None),
-        viewer::Display::Preview(reason) => (reason.to_string(), viewer.card.image.as_ref()),
+        viewer::Display::Loading => (lang.tr("Loading image…").to_owned(), None),
+        viewer::Display::Preview(reason) => {
+            (lang.tr(reason).to_owned(), viewer.card.image.as_ref())
+        }
         viewer::Display::Full(image) => (
             format!("{} × {}", image.width, image.height),
             Some(&image.handle),
@@ -153,10 +180,10 @@ fn image_viewer(viewer: &viewer::Viewer) -> Ui<'_> {
         title(short(&viewer.card.name, 38), 15),
         note(info),
         horizontal_space(),
-        note("Scroll to zoom · Drag to pan"),
+        note(lang.tr("Scroll to zoom · Drag to pan")),
         icon_button(
             Icon::Close,
-            "Close (Esc)",
+            lang.tr("Close (Esc)"),
             Msg::Viewer(viewer::Input::Close)
         )
     ]
@@ -177,10 +204,12 @@ fn image_viewer(viewer: &viewer::Viewer) -> Ui<'_> {
                 .scale_step(0.18),
         );
     }
-    container(area).style(|_| surface(BG, 0.)).into()
+    container(area)
+        .style(|theme: &Theme| surface(theme.palette().background, 0.))
+        .into()
 }
 
-fn message_body(content: &str, user: bool, split: bool) -> Ui<'_> {
+fn message_body(lang: UiLanguage, content: &str, user: bool, split: bool) -> Ui<'_> {
     use iced::Length::FillPortion;
     let body = text(content)
         .size(15)
@@ -189,7 +218,7 @@ fn message_body(content: &str, user: bool, split: bool) -> Ui<'_> {
         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
         .shaping(iced::widget::text::Shaping::Advanced);
     if !user {
-        return markdown::render(content);
+        return markdown::render(lang, content);
     }
     let bubble = container(body)
         .padding([10, 16])
@@ -208,38 +237,43 @@ fn message_action(label: String, msg: Msg) -> Ui<'static> {
         .on_press(msg)
         .into()
 }
-fn stage_name(stage: providers::ReplyStage) -> &'static str {
+fn stage_name(lang: UiLanguage, stage: providers::ReplyStage) -> &'static str {
     use providers::ReplyStage::*;
     match stage {
-        Preparing => "Preparing conversation",
-        Connecting => "Connecting",
-        CheckingAccount => "Checking subscription",
-        OpeningSession => "Opening conversation",
-        Waiting => "Waiting for reply",
-        Queued => "Queued",
-        Thinking => "Thinking",
-        Searching => "Searching the web",
-        Compacting => "Compacting context",
-        Writing => "Writing reply",
-        Saving => "Saving reply",
+        Preparing => lang.tr("Preparing conversation"),
+        Connecting => lang.tr("Connecting"),
+        CheckingAccount => lang.tr("Checking subscription"),
+        OpeningSession => lang.tr("Opening conversation"),
+        Waiting => lang.tr("Waiting for reply"),
+        Queued => lang.tr("Queued"),
+        Thinking => lang.tr("Thinking"),
+        Searching => lang.tr("Searching the web"),
+        Compacting => lang.tr("Compacting context"),
+        Writing => lang.tr("Writing reply"),
+        Saving => lang.tr("Saving reply"),
     }
 }
 
-fn activity(draft: &data::Draft) -> String {
-    let label = stage_name(draft.stage);
+fn activity(lang: UiLanguage, draft: &data::Draft) -> String {
+    let label = stage_name(lang, draft.stage);
     let elapsed = draft.started.elapsed();
     let dots = ["·", "··", "···"][(elapsed.as_millis() / 350 % 3) as usize];
-    format!("{label}  {dots}  {}s", elapsed.as_secs())
+    localized!(
+        lang,
+        "{label}  {dots}  {}s",
+        "{label}  {dots}  {} с",
+        elapsed.as_secs()
+    )
 }
-pub fn status(state: &RunState) -> (&'static str, Color) {
+pub fn status(lang: UiLanguage, state: &RunState) -> (&'static str, Color) {
     match state {
-        RunState::Idle => ("Idle", MUTED),
-        RunState::Queued => ("Queued", AMBER),
-        RunState::PendingApproval { .. } => ("Pending approval", AMBER),
-        RunState::Completed => ("Completed", ACCENT),
-        RunState::Cancelled => ("Cancelled", MUTED),
-        RunState::Failed { .. } => ("Failed", RED),
-        RunState::Streaming => ("Streaming", ACCENT),
+        RunState::Idle => (lang.tr("Idle"), MUTED),
+        RunState::Queued => (lang.tr("Queued"), AMBER),
+        RunState::PendingApproval { .. } => (lang.tr("Pending approval"), AMBER),
+        RunState::Completed => (lang.tr("Completed"), ACCENT),
+        RunState::Cancelled => (lang.tr("Cancelled"), MUTED),
+        RunState::Failed { .. } => (lang.tr("Failed"), RED),
+        RunState::Streaming => (lang.tr("Streaming"), ACCENT),
     }
 }
 fn surface(bg: Color, r: f32) -> container::Style {
@@ -265,12 +299,13 @@ fn panel(bg: Color) -> container::Style {
 fn btn(bg: Color, fg: Color, status: button::Status) -> button::Style {
     let fill = match status {
         button::Status::Hovered => {
-            if bg == ACCENT {
+            if bg == ACCENT || fg == BG {
                 TEXT
             } else {
                 RAISED
             }
         }
+        button::Status::Pressed if fg == BG => MUTED,
         button::Status::Pressed => LINE,
         _ => bg,
     };
@@ -286,7 +321,7 @@ fn btn(bg: Color, fg: Color, status: button::Status) -> button::Style {
 }
 fn control(label: impl Into<String>, msg: Msg, bg: Color, fg: Color) -> Ui<'static> {
     button(text(label.into()).size(14))
-        .style(move |_, s| btn(bg, fg, s))
+        .style(move |theme, s| btn(tint(theme, bg), tint(theme, fg), s))
         .padding([8, 12])
         .on_press(msg)
         .into()
@@ -311,10 +346,20 @@ fn tab(label: &str, msg: Msg, selected: bool) -> Ui<'static> {
     }
 }
 fn badge(label: impl Into<String>, color: Color) -> Ui<'static> {
-    container(text(label.into()).size(12).color(color))
-        .padding([3, 7])
-        .style(move |_| surface(Color { a: 0.10, ..color }, 5.))
-        .into()
+    container(text(label.into()).size(12).style(move |theme| text::Style {
+        color: Some(tint(theme, color)),
+    }))
+    .padding([3, 7])
+    .style(move |theme| {
+        surface(
+            Color {
+                a: 0.10,
+                ..tint(theme, color)
+            },
+            5.,
+        )
+    })
+    .into()
 }
 fn title(s: impl Into<String>, size: u16) -> Ui<'static> {
     text(s.into())
@@ -331,7 +376,7 @@ fn note(s: impl Into<String>) -> Ui<'static> {
 fn section(s: &str) -> Ui<'static> {
     text(s.to_uppercase()).size(12).color(MUTED).into()
 }
-fn field_style(_: &Theme, state: text_input::Status) -> text_input::Style {
+fn field_style(theme: &Theme, state: text_input::Status) -> text_input::Style {
     text_input::Style {
         background: if state == text_input::Status::Hovered {
             RAISED
@@ -343,7 +388,7 @@ fn field_style(_: &Theme, state: text_input::Status) -> text_input::Style {
             width: 1.,
             radius: 7.into(),
             color: if state == text_input::Status::Focused {
-                ACCENT
+                theme.palette().primary
             } else {
                 LINE
             },
@@ -381,7 +426,7 @@ fn pick<T: Clone + Eq + 'static>(
         .find(|c| Some(&c.0) == selected.as_ref())
         .cloned();
     pick_list(choices, value, move |c| on(c.0))
-        .style(|_, status| pick_list::Style {
+        .style(|theme: &Theme, status| pick_list::Style {
             background: if matches!(status, pick_list::Status::Active) {
                 PANEL
             } else {
@@ -395,7 +440,7 @@ fn pick<T: Clone + Eq + 'static>(
                 color: if matches!(status, pick_list::Status::Active) {
                     LINE
                 } else {
-                    ACCENT
+                    theme.palette().primary
                 },
                 width: 1.,
                 radius: 7.into(),
@@ -416,7 +461,7 @@ impl canvas::Program<Msg> for Mark {
         &self,
         _: &(),
         renderer: &iced::Renderer,
-        _: &Theme,
+        theme: &Theme,
         b: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -431,11 +476,13 @@ impl canvas::Program<Msg> for Mark {
         for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (1, 3)] {
             f.stroke(
                 &canvas::Path::line(points[a], points[b]),
-                canvas::Stroke::default().with_color(ACCENT).with_width(2.5),
+                canvas::Stroke::default()
+                    .with_color(theme.palette().primary)
+                    .with_width(2.5),
             );
         }
         for p in points {
-            f.fill(&canvas::Path::circle(p, 5.), ACCENT);
+            f.fill(&canvas::Path::circle(p, 5.), theme.palette().primary);
             f.fill(&canvas::Path::circle(p, 2.), BG);
         }
         vec![f.into_geometry()]
@@ -456,6 +503,7 @@ fn empty(heading: &str, description: &str, button: Ui<'static>) -> Ui<'static> {
 
 impl App {
     pub fn view(&self) -> Ui<'_> {
+        let lang = self.language();
         let data = &self.feed.data;
         let mut layout = column![].width(Fill);
         if self.form.is_none() {
@@ -463,12 +511,14 @@ impl App {
                 layout = layout.push(
                     container(
                         row![
-                            text(msg)
+                            text(lang.notice(msg))
                                 .size(14)
-                                .color(if *err { RED } else { ACCENT })
+                                .style(move |theme: &Theme| text::Style {
+                                    color: Some(if *err { RED } else { theme.palette().primary })
+                                })
                                 .width(Fill),
-                            soft("Retry sync", Msg::Retry),
-                            link("Dismiss", Msg::CloseNotice)
+                            soft(lang.tr("Retry sync"), Msg::Retry),
+                            link(lang.tr("Dismiss"), Msg::CloseNotice)
                         ]
                         .align_y(Center),
                     )
@@ -478,12 +528,13 @@ impl App {
             }
         }
         let body = if self.engine.is_none() {
-            container(note("Opening local database…"))
+            container(note(lang.tr("Opening local database…")))
                 .center(Fill)
                 .into()
         } else {
             match self.tab {
                 Tab::Logs => self.logs_view(),
+                Tab::Settings => self.settings_view(),
                 Tab::Inbox => self.inbox(data),
                 Tab::Graph => self.graph_view(),
                 Tab::Chats => {
@@ -504,10 +555,10 @@ impl App {
         };
         let base = row![self.navigation(), layout.push(body).height(Fill)].height(Fill);
         if let Some(p) = &self.artifact {
-            return preview::overlay(p, base, self.exporting);
+            return preview::overlay(lang, p, base, self.exporting);
         }
         if let Some(menu) = &self.palette {
-            return commands::overlay(menu, base);
+            return commands::overlay(lang, menu, base);
         }
         if let Some((id, anchor)) = self.agent_menu {
             if let Some(agent) = data.agent(id) {
@@ -515,10 +566,14 @@ impl App {
             }
         }
         if let Some(source) = self.limits.panel {
-            return limits::popup(&self.limits, source, base);
+            return limits::popup(lang, &self.limits, source, base);
         }
         if let Some(viewer) = &self.viewer {
-            return stack![backdrop::behind_menu(base), opaque(image_viewer(viewer))].into();
+            return stack![
+                backdrop::behind_menu(base),
+                opaque(image_viewer(lang, viewer))
+            ]
+            .into();
         }
         if let Some(f) = &self.form {
             if let Dialog::Organize(_, anchor) | Dialog::GroupOptions(_, anchor) = f.dialog {
@@ -561,59 +616,67 @@ impl App {
     }
 
     fn import_view<'a>(&self, p: &'a import::Picker) -> Ui<'a> {
+        let lang = self.language();
         use import::{Input::*, Phase, PAGE};
         use storage::history::Source;
         let agent = self.feed.data.name(p.agent);
         let mut body = column![
             row![
-                title(format!("Import {} chats", p.source.label()), 22),
+                title(localized!(lang, "Import {} chats", "Імпорт чатів із {}", p.source.label()), 22),
                 horizontal_space(),
-                badge(format!("Into {}", short(agent, 30)), ACCENT)
+                badge(localized!(lang, "Into {}", "До агента {}", short(agent, 30)), ACCENT)
             ].align_y(Center),
-            note("Only selected text conversations are copied locally. The originals stay unchanged."),
+            note(lang.tr("Only selected text conversations are copied locally. The originals stay unchanged.")),
         ].spacing(15);
         if let Some(err) = &p.error {
-            body = body.push(text(err).size(14).color(RED));
+            body = body.push(text(lang.notice(err)).size(14).color(RED));
         }
         let mut controls = row![].spacing(8).align_y(Center);
         if !matches!(p.phase, Phase::Saving) {
-            controls = controls.push(soft("Cancel", Msg::Import(Close)));
+            controls = controls.push(soft(lang.tr("Cancel"), Msg::Import(Close)));
         }
         controls = controls.push(horizontal_space());
         match &p.phase {
             Phase::Start => {
                 let (hint,file)=match p.source{
-                    Source::ChatGpt=>("In ChatGPT, open Settings → Data Controls → Export Data. Choose the ZIP or conversations JSON files from the export.","Choose ZIP or JSON"),
-                    Source::Claude=>("In Claude Desktop, open Settings → Privacy → Export data. Choose the ZIP or conversations JSON files from the export.","Choose ZIP or JSON"),
-                    Source::Antigravity=>("Read saved App, IDE and CLI chats on this device. Close active sessions first to include their latest messages. You can also pick individual conversation databases.","Choose .db files"),
+                    Source::ChatGpt=>(lang.tr("In ChatGPT, open Settings → Data Controls → Export Data. Choose the ZIP or conversations JSON files from the export."),lang.tr("Choose ZIP or JSON")),
+                    Source::Claude=>(lang.tr("In Claude Desktop, open Settings → Privacy → Export data. Choose the ZIP or conversations JSON files from the export."),lang.tr("Choose ZIP or JSON")),
+                    Source::Antigravity=>(lang.tr("Read saved App, IDE and CLI chats on this device. Close active sessions first to include their latest messages. You can also pick individual conversation databases."),lang.tr("Choose .db files")),
                 };
                 body = body.push(text(hint).size(16).width(Fill));
                 if p.source == Source::Antigravity {
                     controls = controls
                         .push(soft(file, Msg::Import(Files)))
-                        .push(action("Find local chats", Msg::Import(Local)));
+                        .push(action(lang.tr("Find local chats"), Msg::Import(Local)));
                 } else {
                     controls = controls.push(action(file, Msg::Import(Files)));
                 }
             }
-            Phase::Reading => body = body.push(note("Reading local history…")),
-            Phase::Saving => body = body.push(note("Saving selected conversations…")),
+            Phase::Reading => body = body.push(note(lang.tr("Reading local history…"))),
+            Phase::Saving => body = body.push(note(lang.tr("Saving selected conversations…"))),
             Phase::Choose(list) => {
                 let total = p.matches.len();
                 let mut search = row![
-                    field("Search titles…", &p.filter, |s| Msg::Import(Search(s))),
-                    note(format!("{total} matches"))
+                    field(lang.tr("Search titles…"), &p.filter, |s| Msg::Import(
+                        Search(s)
+                    )),
+                    note(localized!(lang, "{total} matches", "Знайдено {total}"))
                 ]
                 .spacing(10)
                 .align_y(Center);
                 if list.skipped > 0 {
-                    search = search.push(note(format!("{} skipped", list.skipped)));
+                    search = search.push(note(localized!(
+                        lang,
+                        "{} skipped",
+                        "Пропущено {}",
+                        list.skipped
+                    )));
                 }
                 if p.page > 0 {
-                    search = search.push(soft("Previous", Msg::Import(Page(p.page - 1))));
+                    search = search.push(soft(lang.tr("Previous"), Msg::Import(Page(p.page - 1))));
                 }
                 if (p.page + 1) * PAGE < total {
-                    search = search.push(soft("Next", Msg::Import(Page(p.page + 1))));
+                    search = search.push(soft(lang.tr("Next"), Msg::Import(Page(p.page + 1))));
                 }
                 let mut choices = column![].spacing(4);
                 for &i in p.matches.iter().skip(p.page * PAGE).take(PAGE) {
@@ -622,8 +685,10 @@ impl App {
                     let color = if p.preview == Some(i) { SELECTED } else { BG };
                     let label = column![
                         text(short(&c.title, 40)).size(15),
-                        note(format!(
+                        note(localized!(
+                            lang,
                             "{}  ·  {} messages  {}",
+                            "{}  ·  Повідомлень: {}  {}",
                             c.origin,
                             c.entries.len(),
                             c.date().unwrap_or_default()
@@ -652,7 +717,7 @@ impl App {
                 {
                     preview = preview.push(title(&chat.title, 16));
                     if chat.entries.len() > 6 {
-                        preview = preview.push(note("Last 6 messages"));
+                        preview = preview.push(note(lang.tr("Last 6 messages")));
                     }
                     for m in chat
                         .entries
@@ -660,9 +725,9 @@ impl App {
                         .skip(chat.entries.len().saturating_sub(6))
                     {
                         let who = if m.role == MessageRole::User {
-                            "You"
+                            lang.tr("You")
                         } else {
-                            "Assistant"
+                            lang.tr("Assistant")
                         };
                         preview = preview.push(badge(who, ACCENT)).push(
                             text(short(&m.text, 800))
@@ -672,14 +737,14 @@ impl App {
                     }
                     controls = controls.push(soft(
                         if p.selected.contains(&idx) {
-                            "Deselect"
+                            lang.tr("Deselect")
                         } else {
-                            "Select chat"
+                            lang.tr("Select chat")
                         },
                         Msg::Import(Toggle(idx)),
                     ));
                 } else {
-                    preview = preview.push(note("No matching conversations."));
+                    preview = preview.push(note(lang.tr("No matching conversations.")));
                 }
                 body = body.push(search).push(
                     row![
@@ -687,7 +752,7 @@ impl App {
                             .width(Fill)
                             .height(Fill),
                         container(scrollable(preview.width(Fill).padding(12)))
-                            .style(|_| surface(BG, 10.))
+                            .style(|theme: &Theme| surface(theme.palette().background, 10.))
                             .width(Fill)
                             .height(Fill)
                     ]
@@ -695,11 +760,11 @@ impl App {
                     .height(320),
                 );
                 let n = p.selected.len();
-                controls = controls.push(note(format!("{n} selected")));
+                controls = controls.push(note(localized!(lang, "{n} selected", "Вибрано {n}")));
                 if n > 0 {
-                    controls = controls.push(action("Import selected", Msg::Import(Save)));
+                    controls = controls.push(action(lang.tr("Import selected"), Msg::Import(Save)));
                 }
-                body=body.push(note("Sending shares up to 128 KiB of recent imported text with this agent. Files and tool calls are excluded."));
+                body=body.push(note(lang.tr("Sending shares up to 128 KiB of recent imported text with this agent. Files and tool calls are excluded.")));
             }
         }
         container(body.push(controls.width(Fill)))
@@ -710,13 +775,14 @@ impl App {
     }
 
     fn project_menu(&self, key: &ChatGroup) -> Ui<'static> {
+        let lang = self.language();
         let Some(group) = self.feed.data.groups.iter().find(|g| &g.key == key) else {
-            return soft("Close", Msg::Close);
+            return soft(lang.tr("Close"), Msg::Close);
         };
         let (pin, to) = if group.pinned {
-            ("Unpin", Placement::Projects)
+            (lang.tr("Unpin"), Placement::Projects)
         } else {
-            ("Pin project", Placement::Pinned)
+            (lang.tr("Pin project"), Placement::Pinned)
         };
         let item = |label: &str, msg| {
             button(text(label.to_owned()).size(14))
@@ -727,10 +793,24 @@ impl App {
         };
         container(
             column![
-                container(title(short(&group.name, 22), 15)).padding([4, 9]),
+                container(title(
+                    short(
+                        if group.key == ChatGroup::Ungrouped {
+                            lang.tr("Other chats")
+                        } else {
+                            &group.name
+                        },
+                        22
+                    ),
+                    15
+                ))
+                .padding([4, 9]),
                 iced::widget::horizontal_rule(8),
                 item(pin, Msg::MoveGroup(key.clone(), to)),
-                item("Rename", Msg::Open(Dialog::RenameGroup(key.clone())))
+                item(
+                    lang.tr("Rename"),
+                    Msg::Open(Dialog::RenameGroup(key.clone()))
+                )
             ]
             .spacing(2),
         )
@@ -741,9 +821,10 @@ impl App {
     }
 
     fn chat_menu<'a>(&'a self, f: &'a Form, id: ChatId) -> Ui<'a> {
+        let lang = self.language();
         let d = &self.feed.data;
         let (Some(chat), Some(pref)) = (d.chat(id), d.prefs.get(&id)) else {
-            return soft("Close", Msg::Close);
+            return soft(lang.tr("Close"), Msg::Close);
         };
         let item = |label: &str, color: Color, msg: Msg| {
             button(text(label.to_owned()).size(14))
@@ -753,20 +834,25 @@ impl App {
                 .on_press(msg)
         };
         let mut groups = vec![
-            Choice(ChatGroup::Automatic, "Automatic".into()),
-            Choice(ChatGroup::Ungrouped, "Other chats".into()),
+            Choice(ChatGroup::Automatic, lang.tr("Automatic").into()),
+            Choice(ChatGroup::Ungrouped, lang.tr("Other chats").into()),
         ];
         groups.extend(d.graph.workspaces.iter().map(|w| {
             Choice(
                 ChatGroup::Project(w.id),
-                format!("Project · {}", short(&w.name, 20)),
+                localized!(lang, "Project · {}", "Проєкт · {}", short(&w.name, 20)),
             )
         }));
         groups.extend(
             d.groups
                 .iter()
                 .filter(|g| matches!(g.key, ChatGroup::Folder(_)))
-                .map(|g| Choice(g.key.clone(), format!("Folder · {}", short(&g.name, 20)))),
+                .map(|g| {
+                    Choice(
+                        g.key.clone(),
+                        localized!(lang, "Folder · {}", "Папка · {}", short(&g.name, 20)),
+                    )
+                }),
         );
         let current = match &f.group {
             ChatGroup::Folder(n) if !n.is_empty() => d
@@ -778,7 +864,7 @@ impl App {
         };
         groups.push(Choice(
             ChatGroup::Folder(String::new()),
-            "+ New folder".into(),
+            lang.tr("+ New folder").into(),
         ));
 
         let mut menu = column![
@@ -787,49 +873,60 @@ impl App {
                 &format!(
                     "{} · {}",
                     d.name(chat.agent_id),
-                    pref.model.as_ref().map_or("Default model", |m| &m.0)
+                    pref.model
+                        .as_ref()
+                        .map_or(lang.tr("Default model"), |m| &m.0)
                 ),
                 30
             )))
             .padding([0, 9]),
             iced::widget::horizontal_rule(9),
             item(
-                if pref.pinned { "Unpin" } else { "Pin chat" },
+                if pref.pinned {
+                    lang.tr("Unpin")
+                } else {
+                    lang.tr("Pin chat")
+                },
                 TEXT,
                 Msg::Pin(id, !pref.pinned)
             ),
-            item("Rename", TEXT, Msg::Open(Dialog::Chat(Some(id)))),
-            container(section("Group in sidebar")).padding([4, 9]),
-            pick(groups, Some(current), "Choose group", Msg::ChooseGroup)
+            item(lang.tr("Rename"), TEXT, Msg::Open(Dialog::Chat(Some(id)))),
+            container(section(lang.tr("Group in sidebar"))).padding([4, 9]),
+            pick(
+                groups,
+                Some(current),
+                lang.tr("Choose group"),
+                Msg::ChooseGroup
+            )
         ]
         .spacing(2);
         if matches!(&f.group, ChatGroup::Folder(name) if name.is_empty()) {
             menu = menu.push(
                 row![
-                    text_input("Folder name", &f.name)
+                    text_input(lang.tr("Folder name"), &f.name)
                         .style(field_style)
                         .on_input(Msg::Name)
                         .on_submit(Msg::Save)
                         .size(14)
                         .padding(8),
-                    action("Save", Msg::Save)
+                    action(lang.tr("Save"), Msg::Save)
                 ]
                 .spacing(5),
             );
         }
         if let Some((error, true)) = &self.notice {
-            menu = menu.push(text(error).color(RED).size(13));
+            menu = menu.push(text(lang.notice(error)).color(RED).size(13));
         }
         menu = menu.push(iced::widget::horizontal_rule(8));
         if self.draft_preview(id).is_some() {
             menu = menu.push(item(
-                "Видалити чернетку",
+                lang.tr("Delete draft"),
                 AMBER,
                 Msg::Open(Dialog::DiscardDraft(id)),
             ));
         }
         menu = menu.push(item(
-            "Delete chat",
+            lang.tr("Delete chat"),
             RED,
             Msg::Open(Dialog::Remove(Entity::Chat(id))),
         ));
@@ -842,24 +939,28 @@ impl App {
     }
 
     fn dialog<'a>(&'a self, f: &'a Form) -> Ui<'a> {
+        let lang = self.language();
         let (name, submit) = match f.dialog {
             Dialog::Organize(id, _) => return self.chat_menu(f, id),
             Dialog::GroupOptions(ref key, _) => return self.project_menu(key),
-            Dialog::RenameGroup(ChatGroup::Folder(_)) => ("Rename folder", "Rename"),
-            Dialog::RenameGroup(_) => ("Rename project", "Rename"),
-            Dialog::Project => ("New project", "Create project"),
-            Dialog::Agent(None) => ("New agent", "Create agent"),
-            Dialog::Agent(Some(_)) => ("Edit agent", "Save changes"),
-            Dialog::Chat(None) => ("New chat", "Create chat"),
-            Dialog::Chat(Some(_)) => ("Rename chat", "Rename"),
-            Dialog::DiscardDraft(_) => ("Видалити чернетку?", "Видалити чернетку"),
-            Dialog::DiscardDrafts(drafts::Scope::Selected, _) => {
-                ("Видалити вибрані чернетки?", "Видалити вибрані")
+            Dialog::RenameGroup(ChatGroup::Folder(_)) => {
+                (lang.tr("Rename folder"), lang.tr("Rename"))
             }
+            Dialog::RenameGroup(_) => (lang.tr("Rename project"), lang.tr("Rename")),
+            Dialog::Project => (lang.tr("New project"), lang.tr("Create project")),
+            Dialog::Agent(None) => (lang.tr("New agent"), lang.tr("Create agent")),
+            Dialog::Agent(Some(_)) => (lang.tr("Edit agent"), lang.tr("Save changes")),
+            Dialog::Chat(None) => (lang.tr("New chat"), lang.tr("Create chat")),
+            Dialog::Chat(Some(_)) => (lang.tr("Rename chat"), lang.tr("Rename")),
+            Dialog::DiscardDraft(_) => (lang.tr("Delete draft?"), lang.tr("Delete draft")),
+            Dialog::DiscardDrafts(drafts::Scope::Selected, _) => (
+                lang.tr("Delete selected drafts?"),
+                lang.tr("Delete selected"),
+            ),
             Dialog::DiscardDrafts(drafts::Scope::All, _) => {
-                ("Очистити всі чернетки?", "Очистити всі")
+                (lang.tr("Clear all drafts?"), lang.tr("Clear all"))
             }
-            Dialog::Remove(_) => ("Confirm deletion", "Delete"),
+            Dialog::Remove(_) => (lang.tr("Confirm deletion"), lang.tr("Delete")),
         };
         let mut fields = column![title(name, 23)].spacing(12);
         let discarding = matches!(
@@ -870,13 +971,16 @@ impl App {
         if let Dialog::DiscardDrafts(scope, ref ids) = f.dialog {
             let scope_note = match scope {
                 drafts::Scope::All => {
-                    "Буде очищено чернетки в усіх проєктах, зокрема й поза результатами пошуку."
+                    lang.tr("This clears drafts in all projects, including chats outside the search results.")
                 }
-                drafts::Scope::Selected => "Буде очищено чернетки лише в позначених чатах.",
+                drafts::Scope::Selected => lang.tr("This clears drafts only in the selected chats."),
             };
-            fields = fields
-                .push(text(scope_note))
-                .push(note(format!("Чатів для очищення — {}", ids.len())));
+            fields = fields.push(text(scope_note)).push(note(localized!(
+                lang,
+                "Chats to clear · {}",
+                "Чатів для очищення — {}",
+                ids.len()
+            )));
             let mut chats = column![].spacing(6);
             for &id in ids.iter() {
                 if let Some(chat) = self.feed.data.chat(id) {
@@ -893,11 +997,10 @@ impl App {
                 }
             }
             fields = fields.push(container(chats).padding(12).width(Fill).style(|_| surface(SIDE, 8.)))
-                .push(text("Текст чернеток і ненадіслані вкладення буде видалено без можливості відновлення. Історія чатів збережеться.").size(14));
+                .push(text(lang.tr("Draft text and unsent attachments will be permanently deleted. Chat history will be kept.")).size(14));
         } else if let Dialog::DiscardDraft(id) = f.dialog {
             let chat = self.feed.data.chat(id).map_or("", |c| c.title.as_str());
-            fields = fields.push(text(format!(
-                "З чату «{}» буде видалено текст чернетки й ненадіслані вкладення. Історія розмови збережеться.",
+            fields = fields.push(text(localized!(lang, "Draft text and unsent attachments in “{}” will be deleted. Chat history will be kept.", "З чату «{}» буде видалено текст чернетки й ненадіслані вкладення. Історія розмови збережеться.",
                 short(chat, 64)
             )));
         } else if let Dialog::Remove(entity) = f.dialog {
@@ -908,17 +1011,19 @@ impl App {
                     .workspaces
                     .iter()
                     .find(|w| w.id == id)
-                    .map_or("project", |w| w.name.as_str()),
+                    .map_or(lang.tr("project"), |w| w.name.as_str()),
                 Entity::Agent(id) => d.name(id),
-                Entity::Chat(id) => d.chat(id).map_or("chat", |c| c.title.as_str()),
-                Entity::Edge(_) => "connection",
+                Entity::Chat(id) => d.chat(id).map_or(lang.tr("chat"), |c| c.title.as_str()),
+                Entity::Edge(_) => lang.tr("connection"),
             };
-            fields = fields.push(text(format!(
-                "Delete “{item}” and its dependent records? This cannot be undone."
+            fields = fields.push(text(localized!(
+                lang,
+                "Delete “{item}” and its dependent records? This cannot be undone.",
+                "Видалити «{item}» і залежні записи? Цю дію неможливо скасувати."
             )));
         } else {
             fields = fields.push(
-                text_input("Name", &f.name)
+                text_input(lang.tr("Name"), &f.name)
                     .style(field_style)
                     .padding(11)
                     .on_input(Msg::Name)
@@ -926,7 +1031,7 @@ impl App {
             );
         }
         if matches!(f.dialog, Dialog::Agent(_)) {
-            fields = fields.push(section("Provider")).push(
+            fields = fields.push(section(lang.tr("Provider"))).push(
                 row([
                     ProviderKind::Antigravity,
                     ProviderKind::ChatGpt,
@@ -939,15 +1044,17 @@ impl App {
             );
             if f.provider == ProviderKind::Antigravity {
                 fields = fields
-                    .push(section("Local bridge URL"))
-                    .push(field("Local endpoint", &f.endpoint, Msg::Endpoint))
-                    .push(note("Leave blank to use AGENT_MESH_ANTIGRAVITY_URL."));
+                    .push(section(lang.tr("Local bridge URL")))
+                    .push(field(lang.tr("Local endpoint"), &f.endpoint, Msg::Endpoint))
+                    .push(note(
+                        lang.tr("Leave blank to use AGENT_MESH_ANTIGRAVITY_URL."),
+                    ));
             } else if !matches!(f.channel, AuthChannel::Subscription | AuthChannel::OAuth) {
                 fields = fields.push(note(
-                    "Existing connection retained. Choose the provider again to use its default sign-in.",
+                    lang.tr("Existing connection retained. Choose the provider again to use its default sign-in."),
                 ));
             }
-            fields = fields.push(section("System prompt")).push(
+            fields = fields.push(section(lang.tr("System prompt"))).push(
                 text_editor(&f.system)
                     .height(110)
                     .size(15)
@@ -955,21 +1062,14 @@ impl App {
             );
         }
         if let Some((n, _)) = &self.notice {
-            fields = fields.push(text(n).color(RED).size(14));
+            fields = fields.push(text(lang.notice(n)).color(RED).size(14));
         }
         fields = fields.push(
             row![
                 horizontal_space(),
-                soft(
-                    if discarding {
-                        "Скасувати"
-                    } else {
-                        "Cancel"
-                    },
-                    Msg::Close
-                ),
+                soft(lang.tr("Cancel"), Msg::Close),
                 if self.saving {
-                    note("Saving…")
+                    note(lang.tr("Saving…"))
                 } else if remove {
                     danger(submit, Msg::Save)
                 } else {
@@ -987,19 +1087,20 @@ impl App {
     }
 
     fn conversations<'a>(&'a self, d: &'a Data) -> Ui<'a> {
+        let lang = self.language();
         let s = d.selection;
         if s.project.is_none() {
             return empty(
-                "Start your first project",
-                "Group agents, keep separate chats and connect their replies.",
-                action("+  Create project", Msg::Open(Dialog::Project)),
+                lang.tr("Start your first project"),
+                lang.tr("Group agents, keep separate chats and connect their replies."),
+                action(lang.tr("+  Create project"), Msg::Open(Dialog::Project)),
             );
         }
         let Some(agent) = s.agent else {
             return empty(
-                "Add an agent",
-                "Connect Antigravity, ChatGPT or Claude Desktop.",
-                action("+  New agent", Msg::Open(Dialog::Agent(None))),
+                lang.tr("Add an agent"),
+                lang.tr("Connect Antigravity, ChatGPT or Claude Desktop."),
+                action(lang.tr("+  New agent"), Msg::Open(Dialog::Agent(None))),
             );
         };
         let mut contents = column![].width(Fill).height(Fill);
@@ -1027,13 +1128,14 @@ impl App {
     }
 
     fn pane<'a>(&'a self, d: &'a Data, agent: AgentId, chat: Option<ChatId>) -> Ui<'a> {
+        let lang = self.language();
         let Some(a) = d.agent(agent) else {
-            return note("Agent unavailable");
+            return note(lang.tr("Agent unavailable"));
         };
         let mut models = if a.auth_mode.channel() == AuthChannel::OAuth {
             Vec::new()
         } else {
-            vec![Choice(None, "Default model".into())]
+            vec![Choice(None, lang.tr("Default model").into())]
         };
         if let Some(list) = d.models.get(&agent) {
             models.extend(
@@ -1059,7 +1161,7 @@ impl App {
             let mut feed = column![].spacing(19).padding([22, 20]).max_width(820);
             if let Some(history) = d.history.get(&id) {
                 if history.is_empty() {
-                    feed = feed.push(note("Send a message to start this conversation."));
+                    feed = feed.push(note(lang.tr("Send a message to start this conversation.")));
                 }
                 let outgoing: Vec<_> = d
                     .graph
@@ -1073,7 +1175,11 @@ impl App {
                 let start = history.len().saturating_sub(limit);
                 if start > 0 {
                     feed = feed.push(soft(
-                        format!("Show earlier messages · {start} remaining"),
+                        localized!(
+                            lang,
+                            "Show earlier messages · {start} remaining",
+                            "Показати попередні повідомлення · Залишилося {start}"
+                        ),
                         Msg::Earlier(id),
                     ));
                 }
@@ -1095,8 +1201,10 @@ impl App {
                                     },
                                     MUTED
                                 ),
-                                text(format!(
+                                text(localized!(
+                                    lang,
                                     "Completed in {seconds:.1}s · {} steps",
+                                    "Завершено за {seconds:.1} с · Кроків: {}",
                                     done.stages.len()
                                 ))
                                 .size(13)
@@ -1111,7 +1219,7 @@ impl App {
                         if done.expanded {
                             let stages =
                                 column(done.stages.iter().enumerate().map(|(i, stage)| {
-                                    note(format!("{}   {}", i + 1, stage_name(*stage)))
+                                    note(format!("{}   {}", i + 1, stage_name(lang, *stage)))
                                 }))
                                 .spacing(5);
                             body = body.push(
@@ -1123,17 +1231,17 @@ impl App {
                         }
                     }
                     if let Some(cards) = d.attachments.get(&m.id) {
-                        body =
-                            body.push(
-                                iced::widget::Row::with_children(cards.iter().enumerate().map(
-                                    |(i, card)| file_card(card, viewer::Target::Sent(m.id, i)),
-                                ))
-                                .spacing(6)
-                                .wrap(),
-                            );
+                        body = body.push(
+                            iced::widget::Row::with_children(cards.iter().enumerate().map(
+                                |(i, card)| file_card(lang, card, viewer::Target::Sent(m.id, i)),
+                            ))
+                            .spacing(6)
+                            .wrap(),
+                        );
                     }
                     if !m.content.is_empty() {
                         body = body.push(message_body(
+                            lang,
                             self.feed.displayed(m),
                             user,
                             d.selection.split.is_some(),
@@ -1146,9 +1254,9 @@ impl App {
                     for l in links {
                         let (who, where_to, prefix) = if l.source == m.id {
                             delivered.insert(l.edge);
-                            (l.target_agent, l.target_chat, "→ Sent to")
+                            (l.target_agent, l.target_chat, lang.tr("→ Sent to"))
                         } else {
-                            (l.source_agent, l.source_chat, "← From")
+                            (l.source_agent, l.source_chat, lang.tr("← From"))
                         };
                         let selection = Selection {
                             project: d.agent(who).map(|ag| ag.workspace_id),
@@ -1162,13 +1270,18 @@ impl App {
                         ));
                     }
                     if links.is_empty() && matches!(m.origin, MessageOrigin::Forwarded { .. }) {
-                        badges = badges.push(note("← Source removed"));
+                        badges = badges.push(note(lang.tr("← Source removed")));
                     }
                     if m.role == MessageRole::Assistant {
                         for e in &outgoing {
                             if !delivered.contains(&e.id) {
                                 badges = badges.push(message_action(
-                                    format!("Forward → {}", short(d.name(e.target_agent_id), 16)),
+                                    localized!(
+                                        lang,
+                                        "Forward → {}",
+                                        "Передати → {}",
+                                        short(d.name(e.target_agent_id), 16)
+                                    ),
                                     Msg::Run(Action::Forward(
                                         m.id,
                                         e.id,
@@ -1190,12 +1303,12 @@ impl App {
                                 .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
                                 .on_press(Msg::Copy(Arc::clone(m)))
                                 .into(),
-                            "Copy",
+                            lang.tr("Copy"),
                         ));
                     }
                     badges = badges
                         .push(message_action(
-                            "Fork".into(),
+                            lang.tr("Fork").into(),
                             Msg::Run(Action::Fork(id, m.id, actions::ForkMode::Open)),
                         ))
                         .push(rail::tip(
@@ -1208,7 +1321,7 @@ impl App {
                                     actions::ForkMode::Split,
                                 )))
                                 .into(),
-                            "Fork in Split View",
+                            lang.tr("Fork in Split View"),
                         ));
                     let footer = container(badges.align_y(Center).wrap())
                         .width(Fill)
@@ -1220,26 +1333,28 @@ impl App {
                 let mut reply = column![].width(Fill).spacing(14);
                 if !draft.visible().is_empty() {
                     reply = reply.push(message_body(
+                        lang,
                         draft.visible(),
                         false,
                         d.selection.split.is_some(),
                     ));
                 }
-                reply = reply.push(text(activity(draft)).size(14).color(MUTED));
+                reply = reply.push(text(activity(lang, draft)).size(14).color(MUTED));
                 feed = feed.push(reply);
             }
             let Some(input) = self.feed.editors.get(&id) else {
-                return note("Opening chat…");
+                return note(lang.tr("Opening chat…"));
             };
+            let shortcut = self.settings.values.send_shortcut;
             let composer = container(
                 text_editor(input)
-                    .placeholder("Write a message…")
+                    .placeholder(lang.tr("Write a message…"))
                     .size(15)
                     .line_height(text::LineHeight::Absolute(22.into()))
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .height(iced::Length::Shrink)
                     .padding([0, 5])
-                    .key_binding(move |key| composer::binding(id, key))
+                    .key_binding(move |key| composer::binding(id, shortcut, key))
                     .on_action(move |edit| Msg::Edit(id, edit))
                     .style(|_, _| text_editor::Style {
                         background: Color::TRANSPARENT.into(),
@@ -1255,11 +1370,14 @@ impl App {
             .width(Fill);
             let saving = self.nav.saving_models.contains(&id);
             let model = if saving {
-                note("Saving model…")
+                note(lang.tr("Saving model…"))
             } else if d.active(id) {
-                note(short(selected_model.map_or("Default model", |m| &m.0), 20))
+                note(short(
+                    selected_model.map_or(lang.tr("Default model"), |m| &m.0),
+                    20,
+                ))
             } else {
-                model::picker(id, models, selected_model)
+                model::picker(lang, id, models, selected_model)
             };
             let sending = self.busy_composers.contains(&id);
             let draft = self.attachments.drafts.get(&id);
@@ -1277,10 +1395,10 @@ impl App {
                 )
             }
             .padding(8)
-            .style(|_, st| button::Style {
+            .style(|theme, st| button::Style {
                 background: Some(
                     match st {
-                        button::Status::Hovered => ACCENT,
+                        button::Status::Hovered => theme.palette().primary,
                         button::Status::Disabled => MUTED,
                         _ => TEXT,
                     }
@@ -1294,7 +1412,7 @@ impl App {
             });
             let menu = icon_button(
                 Icon::Plus,
-                "Attach files or images",
+                lang.tr("Attach files or images"),
                 Msg::Attach(attachments::Input::Begin(
                     Some(id),
                     attachments::Source::Picker,
@@ -1309,14 +1427,21 @@ impl App {
             .spacing(6);
             if !split && self.inspector.is_none() {
                 buttons = buttons
-                    .push(text("Shift+Enter for a new line").size(12).color(MUTED))
+                    .push(
+                        text(match shortcut {
+                            SendShortcut::Enter => lang.tr("Shift+Enter for a new line"),
+                            SendShortcut::CtrlEnter => lang.tr("Ctrl+Enter to send"),
+                        })
+                        .size(12)
+                        .color(MUTED),
+                    )
                     .push(iced::widget::Space::with_width(4));
             }
             let controls = column![composer, buttons.push(send)].spacing(10);
             let drop_here = self.attachments.dragging && self.attachment_target() == Some(id);
             let mut strip = column![].spacing(4);
             if !sending && !d.active(id) {
-                if let Some(menu) = inspector::mention_menu(d, agent, id, input) {
+                if let Some(menu) = inspector::mention_menu(lang, d, agent, id, input) {
                     strip = strip.push(menu);
                 }
             }
@@ -1326,7 +1451,7 @@ impl App {
                         .cards
                         .iter()
                         .enumerate()
-                        .map(|(i, card)| file_card(card, viewer::Target::Draft(id, i))),
+                        .map(|(i, card)| file_card(lang, card, viewer::Target::Draft(id, i))),
                 )
                 .align_y(Center)
                 .spacing(6)
@@ -1338,9 +1463,9 @@ impl App {
                 );
             }
             if drop_here {
-                strip = strip.push(badge("Drop files here to attach", ACCENT));
+                strip = strip.push(badge(lang.tr("Drop files here to attach"), ACCENT));
             } else if loading {
-                strip = strip.push(note("Preparing attachments…"));
+                strip = strip.push(note(lang.tr("Preparing attachments…")));
             }
             let bar = container(column![strip, controls].spacing(
                 if has_files || loading || drop_here {
@@ -1351,9 +1476,13 @@ impl App {
             ))
             .width(Fill)
             .padding(iced::Padding::from([10, 12]).top(14))
-            .style(move |_| container::Style {
+            .style(move |theme| container::Style {
                 border: Border {
-                    color: if drop_here { ACCENT } else { LINE },
+                    color: if drop_here {
+                        theme.palette().primary
+                    } else {
+                        LINE
+                    },
                     radius: 16.into(),
                     width: 1.,
                 },
@@ -1372,15 +1501,15 @@ impl App {
                 );
         } else {
             layout = layout.push(empty(
-                "No chats yet",
-                "Start an isolated conversation.",
-                action("+  Chat", Msg::Open(Dialog::Chat(None))),
+                lang.tr("No chats yet"),
+                lang.tr("Start an isolated conversation."),
+                action(lang.tr("+  Chat"), Msg::Open(Dialog::Chat(None))),
             ));
         }
         let pane = container(layout)
             .width(Fill)
             .height(Fill)
-            .style(|_| surface(BG, 0.));
+            .style(|theme: &Theme| surface(theme.palette().background, 0.));
         if let Some(id) = chat.filter(|_| d.selection.split.is_some()) {
             iced::widget::mouse_area(pane)
                 .on_enter(Msg::Attach(attachments::Input::Over(id)))
@@ -1391,26 +1520,29 @@ impl App {
     }
 
     fn graph_view(&self) -> Ui<'_> {
+        let lang = self.language();
         let d = &self.feed.data;
         let g = &self.graph;
         let editor = &g.editor;
-        let mut toolbar = row![title("Agent graph", 20)].spacing(10).align_y(Center);
+        let mut toolbar = row![title(lang.tr("Agent graph"), 20)]
+            .spacing(10)
+            .align_y(Center);
         if let Some(ws) = d.selection.project {
             toolbar = toolbar.push(tab(
-                "Current Project",
+                lang.tr("Current Project"),
                 Msg::Scope(GraphScope::Project(ws)),
                 g.scope == GraphScope::Project(ws),
             ));
         }
         toolbar = toolbar
             .push(tab(
-                "All Projects",
+                lang.tr("All Projects"),
                 Msg::Scope(GraphScope::AllProjects),
                 g.scope == GraphScope::AllProjects,
             ))
             .push(horizontal_space())
-            .push(note("Drag to pan  ·  Scroll to zoom"))
-            .push(soft("Fit", Msg::Camera(None)));
+            .push(note(lang.tr("Drag to pan  ·  Scroll to zoom")))
+            .push(soft(lang.tr("Fit"), Msg::Camera(None)));
         let projects: HashMap<_, _> = d
             .graph
             .workspaces
@@ -1437,34 +1569,34 @@ impl App {
             row![
                 title(
                     if editor.id.is_some() {
-                        "Selected Edge"
+                        lang.tr("Selected Edge")
                     } else {
-                        "New connection"
+                        lang.tr("New connection")
                     },
                     18
                 ),
                 horizontal_space(),
-                link("Reset", Msg::EditEdge(None))
+                link(lang.tr("Reset"), Msg::EditEdge(None))
             ]
             .align_y(Center),
-            section("Source agent"),
-            pick(agents.clone(), editor.source, "From", Msg::Source),
-            section("Target agent"),
-            pick(agents, editor.target, "To", Msg::Target),
-            section("Delivery"),
+            section(lang.tr("Source agent")),
+            pick(agents.clone(), editor.source, lang.tr("From"), Msg::Source),
+            section(lang.tr("Target agent")),
+            pick(agents, editor.target, lang.tr("To"), Msg::Target),
+            section(lang.tr("Delivery")),
             row![
                 tab(
-                    "Manual",
+                    lang.tr("Manual"),
                     Msg::Mode(EdgeMode::Manual),
                     editor.mode == EdgeMode::Manual
                 ),
                 tab(
-                    "Approval",
+                    lang.tr("Approval"),
                     Msg::Mode(EdgeMode::RequireApproval),
                     editor.mode == EdgeMode::RequireApproval
                 ),
                 tab(
-                    "Auto",
+                    lang.tr("Auto"),
                     Msg::Mode(EdgeMode::Auto { max_hops: 3 }),
                     matches!(editor.mode, EdgeMode::Auto { .. })
                 )
@@ -1473,35 +1605,37 @@ impl App {
         ]
         .spacing(10);
         if matches!(editor.mode, EdgeMode::Auto { .. }) {
-            side = side
-                .push(section("Max hops"))
-                .push(field("1–255", &editor.hops, Msg::Hops));
+            side = side.push(section(lang.tr("Max hops"))).push(field(
+                "1–255",
+                &editor.hops,
+                Msg::Hops,
+            ));
         }
         side = side
-            .push(section("Transform template"))
-            .push(field("Optional", &editor.template, Msg::Template))
-            .push(note("Use {{source_agent}} and {{content}}."));
+            .push(section(lang.tr("Transform template")))
+            .push(field(lang.tr("Optional"), &editor.template, Msg::Template))
+            .push(note(lang.tr("Use {{source_agent}} and {{content}}.")));
         let mut save = row![action(
             if editor.id.is_some() {
-                "Save changes"
+                lang.tr("Save changes")
             } else {
-                "Connect agents"
+                lang.tr("Connect agents")
             },
             Msg::SaveEdge
         )]
         .spacing(8);
         if let Some(id) = editor.id {
             save = save.push(danger(
-                "Delete",
+                lang.tr("Delete"),
                 Msg::Open(Dialog::Remove(Entity::Edge(id))),
             ));
         }
         side = side
             .push(save)
             .push(iced::widget::horizontal_rule(10))
-            .push(section("Connections"));
+            .push(section(lang.tr("Connections")));
         for edge in d.graph.edges.iter().filter(|e| g.visible(e.workspace_id)) {
-            let (label, c) = graph::label(edge.mode);
+            let (label, c) = graph::label(lang, edge.mode);
             let name = format!(
                 "{} → {}",
                 short(d.name(edge.source_agent_id), 13),
@@ -1520,12 +1654,12 @@ impl App {
         let count = self.mission.count(&d.graph, mission::Filter::All);
         let switch = row![
             tab(
-                "Connections",
+                lang.tr("Connections"),
                 Msg::GraphPanel(Panel::Connections),
                 !activity
             ),
             tab(
-                &format!("Inbox · {count}"),
+                &localized!(lang, "Inbox · {count}", "Вхідні · {count}"),
                 Msg::GraphPanel(Panel::Activity),
                 activity
             )
@@ -1538,12 +1672,12 @@ impl App {
                 .height(Fill)
                 .into()
         };
-        let board = graph::Board::new(d, g);
+        let board = graph::Board::new(lang, d, g);
         let stage: Ui<'_> = if board.positions.is_empty() {
             empty(
-                "No agents",
-                "Add agents in Chats to connect them here.",
-                soft("Open Chats", Msg::Tab(Tab::Chats)),
+                lang.tr("No agents"),
+                lang.tr("Add agents in Chats to connect them here."),
+                soft(lang.tr("Open Chats"), Msg::Tab(Tab::Chats)),
             )
         } else {
             // The upper stack layer clips canvas primitives and labels during pan.
@@ -1558,7 +1692,7 @@ impl App {
             row![
                 container(stage).width(Fill).height(Fill).clip(true),
                 container(column![
-                    container(column![section("Mission Control"), switch].spacing(8))
+                    container(column![section(lang.tr("Mission Control")), switch].spacing(8))
                         .padding([10, 14]),
                     content
                 ])
@@ -1571,11 +1705,7 @@ impl App {
         .into()
     }
     fn logs_view(&self) -> Ui<'_> {
-        let chrome = self
-            .diagnostics
-            .chrome
-            .as_ref()
-            .map_or_else(|| "Not found".into(), |p| p.display().to_string());
+        let lang = self.language();
         let mut bar = row![].spacing(8).align_y(Center);
         for file in ["info.log", "warning.log", "error.log"] {
             bar = bar.push(tab(file, Msg::Logs(file, self.limit), file == self.file));
@@ -1583,50 +1713,21 @@ impl App {
         let file = self.file;
         bar = bar
             .push(horizontal_space())
-            .push(note("Lines"))
+            .push(note(lang.tr("Lines")))
             .push(
                 pick_list([50, 100, 250, 500, 1000], Some(self.limit), move |n| {
                     Msg::Logs(file, n)
                 })
                 .text_size(14),
             )
-            .push(action("Refresh", Msg::Logs(self.file, self.limit)));
-        let statuses = row(self.diagnostics.connections.iter().map(|(kind, ok)| {
-            badge(
-                format!(
-                    "{} · {}",
-                    provider(*kind),
-                    match (*kind, *ok) {
-                        (ProviderKind::ChatGpt, true) => "Configured",
-                        (ProviderKind::ChatGpt, false) => "Setup needed",
-                        (_, true) => "CLI installed",
-                        (_, false) => "Install on Login",
-                    }
-                ),
-                if *ok { ACCENT } else { AMBER },
-            )
-        }))
-        .spacing(6);
-        let diag=column![
-            title("Environment",18),
-            row![section("OAuth"),text(self.diagnostics.oauth_path.display().to_string()).size(15)].spacing(18),
-            statuses,
-            row![section("Chrome"),text(chrome).size(15)].spacing(18).align_y(Center),
-            note("Set AGENT_MESH_CHROME_PATH to the Google Chrome executable if detection fails."),
-            row![section("App data"),text(self.path.display().to_string()).size(15)].spacing(18),
-            row![section("Selectors"),text(self.path.join("chrome_selectors.json").display().to_string()).size(15)].spacing(18),
-            note("Set AGENT_MESH_ANTIGRAVITY_URL for the local bridge when the agent endpoint is blank.")
-        ].spacing(9);
-        let lines = if self.diagnostics.lines.is_empty() {
-            "No entries in this log."
+            .push(action(lang.tr("Refresh"), Msg::Logs(self.file, self.limit)));
+        let lines = if self.log_lines.is_empty() {
+            lang.tr("No entries in this log.")
         } else {
-            &self.diagnostics.lines
+            self.log_lines.as_str()
         };
         column![
-            container(diag)
-                .padding(18)
-                .width(Fill)
-                .style(|_| panel(PANEL)),
+            title(lang.tr("Logs"), 24),
             bar,
             container(
                 scrollable(text(lines).size(14).font(Font::MONOSPACE).width(Fill))

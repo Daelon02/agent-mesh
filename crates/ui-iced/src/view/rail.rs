@@ -36,7 +36,7 @@ impl canvas::Program<Msg> for Glyph {
         &self,
         _: &(),
         renderer: &iced::Renderer,
-        _: &Theme,
+        theme: &Theme,
         b: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -45,7 +45,7 @@ impl canvas::Program<Msg> for Glyph {
         let pt = Point::new;
         let stroke = Stroke::default()
             .with_width(1.35)
-            .with_color(self.1)
+            .with_color(tint(theme, self.1))
             .with_line_cap(canvas::LineCap::Round)
             .with_line_join(canvas::LineJoin::Round);
         let lines = |points: &[(f32, f32)]| {
@@ -68,7 +68,7 @@ impl canvas::Program<Msg> for Glyph {
                             pt(x.min(u) - 0.65, y.min(v) - 0.65),
                             Size::new((x - u).abs() + 1.3, (y - v).abs() + 1.3),
                         ),
-                        self.1,
+                        tint(theme, self.1),
                     );
                     return;
                 }
@@ -91,7 +91,10 @@ impl canvas::Program<Msg> for Glyph {
                 line(&[(3.5, 8.), (9., 2.5), (14.5, 8.)]);
                 line(&[(9., 2.5), (9., 15.5)]);
             }
-            Stop => f.fill(&Path::rectangle(pt(4., 4.), Size::new(10., 10.)), self.1),
+            Stop => f.fill(
+                &Path::rectangle(pt(4., 4.), Size::new(10., 10.)),
+                tint(theme, self.1),
+            ),
             Search => {
                 line(&[(12., 12.), (16., 16.)]);
                 f.stroke(&Path::circle(pt(7., 7.), 5.5), stroke);
@@ -269,10 +272,10 @@ pub(super) fn more_button(label: &str, msg: Msg) -> Ui<'static> {
     )
 }
 
-fn options(id: ChatId, slot: &'static str) -> Ui<'static> {
+fn options(lang: UiLanguage, id: ChatId, slot: &'static str) -> Ui<'static> {
     let anchor = container::Id::new(format!("options-{slot}-{id}"));
     container(more_button(
-        "Chat options",
+        lang.tr("Chat options"),
         Msg::Options(id, anchor.clone()),
     ))
     .id(anchor)
@@ -287,10 +290,11 @@ fn chat_row(
     slot: &'static str,
     draft: Option<&str>,
 ) -> Ui<'static> {
+    let lang = app.language();
     let indent = if slot == "group" { 15 } else { 0 };
     let c = &data.chats[i];
     let selected = data.selection.chat == Some(c.id);
-    let model = data.model(c.id).map_or("Default", |m| &m.0);
+    let model = data.model(c.id).map_or(lang.tr("Default"), |m| &m.0);
     let agent = data.agent(c.agent_id);
     let ai = agent.map_or("", |a| provider(a.provider_kind));
     let mut details = format!("{}  ·  {}  ·  {}", data.name(c.agent_id), ai, model);
@@ -327,8 +331,12 @@ fn chat_row(
     }
     let mut body = column![label].width(Fill).spacing(3);
     if let Some(preview) = draft {
-        details.push_str(&format!("\nЧернетка · {preview}"));
-        let badge = text("Чернетка").size(12).color(AMBER).font(Font {
+        details.push_str(&localized!(
+            lang,
+            "\nDraft · {preview}",
+            "\nЧернетка · {preview}"
+        ));
+        let badge = text(lang.tr("Draft")).size(12).color(AMBER).font(Font {
             weight: iced::font::Weight::Semibold,
             ..Font::DEFAULT
         });
@@ -364,7 +372,7 @@ fn chat_row(
                 open.into(),
                 format!("{}\n{}", short(&c.title, 60), details),
             ))
-            .push(options(id, slot)),
+            .push(options(lang, id, slot)),
     )
     .width(Fill)
     .style(move |_| surface(if selected { ON } else { Color::TRANSPARENT }, 9.))
@@ -379,7 +387,7 @@ fn heading(label: &str) -> Ui<'static> {
     .into()
 }
 
-fn filter_tabs(active: ChatFilter, count: usize) -> Ui<'static> {
+fn filter_tabs(lang: UiLanguage, active: ChatFilter, count: usize) -> Ui<'static> {
     let tab = |filter, label: &'static str| {
         let selected = active == filter;
         let color = if selected { TEXT } else { MUTED };
@@ -407,21 +415,24 @@ fn filter_tabs(active: ChatFilter, count: usize) -> Ui<'static> {
             .on_press(Msg::ChatFilter(filter))
     };
     row![
-        tab(ChatFilter::All, "Усі чати"),
-        tab(ChatFilter::Drafts, "Чернетки")
+        tab(ChatFilter::All, lang.tr("All chats")),
+        tab(ChatFilter::Drafts, lang.tr("Drafts"))
     ]
     .spacing(4)
     .into()
 }
 
-fn draft_actions(count: usize) -> Ui<'static> {
-    let remove = button(container(text(format!("Видалити ({count})")).size(13)).center_x(Fill))
-        .width(Fill)
-        .height(28)
-        .padding([5, 2])
-        .style(move |_, state| btn(PANEL, if count == 0 { MUTED } else { AMBER }, state))
-        .on_press_maybe((count > 0).then_some(Msg::ReviewDrafts(drafts::Scope::Selected)));
-    let all = button(container(text("Очистити всі").size(13)).center_x(Fill))
+fn draft_actions(lang: UiLanguage, count: usize) -> Ui<'static> {
+    let remove = button(
+        container(text(localized!(lang, "Delete ({count})", "Видалити ({count})")).size(13))
+            .center_x(Fill),
+    )
+    .width(Fill)
+    .height(28)
+    .padding([5, 2])
+    .style(move |_, state| btn(PANEL, if count == 0 { MUTED } else { AMBER }, state))
+    .on_press_maybe((count > 0).then_some(Msg::ReviewDrafts(drafts::Scope::Selected)));
+    let all = button(container(text(lang.tr("Clear all")).size(13)).center_x(Fill))
         .width(Fill)
         .height(28)
         .padding([5, 2])
@@ -432,6 +443,7 @@ fn draft_actions(count: usize) -> Ui<'static> {
 
 impl App {
     pub(super) fn sidebar(&self, d: &Data) -> Ui<'_> {
+        let lang = self.language();
         let s = d.selection;
         let mut names = HashMap::new();
         for n in &d.graph.nodes {
@@ -474,7 +486,7 @@ impl App {
             })
             .collect();
         let new_chat = button(
-            row![icon(Icon::Plus, TEXT), title("New Chat", 14)]
+            row![icon(Icon::Plus, TEXT), title(lang.tr("New Chat"), 14)]
                 .spacing(6)
                 .align_y(Center),
         )
@@ -495,31 +507,41 @@ impl App {
         let mut header = column![row![
             new_chat,
             horizontal_space(),
-            icon_button(Icon::Search, "Search chats · Ctrl+F", Msg::FindChats),
-            tip(commands.into(), "Command palette")
+            icon_button(
+                Icon::Search,
+                lang.tr("Search chats · Ctrl+F"),
+                Msg::FindChats
+            ),
+            tip(commands.into(), lang.tr("Command palette"))
         ]
         .align_y(Center)]
         .spacing(7);
         if let Some(q) = &self.nav.search {
             header = header.push(
                 row![
-                    text_input("Search chats, AI or model", q)
+                    text_input(lang.tr("Search chats, AI or model"), q)
                         .style(field_style)
                         .id(text_input::Id::new(composer::SEARCH))
                         .on_input(|s| Msg::SearchChats(Some(s)))
                         .padding(7)
                         .size(14),
-                    icon_button(Icon::Close, "Close search", Msg::SearchChats(None))
+                    icon_button(Icon::Close, lang.tr("Close search"), Msg::SearchChats(None))
                 ]
                 .align_y(Center),
             );
         }
-        let mut agents =
-            row![chooser(choices, s.agent, "Choose AI", Msg::ChooseAgent, 14)].align_y(Center);
+        let mut agents = row![chooser(
+            choices,
+            s.agent,
+            lang.tr("Choose AI"),
+            Msg::ChooseAgent,
+            14
+        )]
+        .align_y(Center);
         if let Some(id) = s.agent {
             agents = agents.push(icon_button(
                 Icon::Import,
-                "Import chats",
+                lang.tr("Import chats"),
                 Msg::Import(import::Input::Open(id)),
             ));
         }
@@ -527,9 +549,9 @@ impl App {
         let drafts_only = self.nav.filter == ChatFilter::Drafts;
         header = header
             .push(agents)
-            .push(filter_tabs(self.nav.filter, drafts.len()));
+            .push(filter_tabs(lang, self.nav.filter, drafts.len()));
         if drafts_only && !drafts.is_empty() {
-            header = header.push(draft_actions(self.nav.checked_drafts.len()));
+            header = header.push(draft_actions(lang, self.nav.checked_drafts.len()));
         }
         let chat_item = |i: usize, pinned, slot| {
             chat_row(
@@ -551,7 +573,7 @@ impl App {
             .to_lowercase();
         if drafts_only || !q.is_empty() {
             if !q.is_empty() {
-                list = list.push(Row::Plain, heading("Search results"));
+                list = list.push(Row::Plain, heading(lang.tr("Search results")));
             }
             let mut count = 0;
             // Use the flat directory so a pinned project chat occurs only once.
@@ -580,9 +602,9 @@ impl App {
             }
             if count == 0 {
                 let empty = match (drafts_only, drafts.is_empty()) {
-                    (true, true) => "Немає чернеток",
-                    (true, false) => "Чернеток за запитом не знайдено",
-                    _ => "No matching chats",
+                    (true, true) => lang.tr("No drafts"),
+                    (true, false) => lang.tr("No drafts match your search"),
+                    _ => lang.tr("No matching chats"),
                 };
                 list = list.push(Row::Plain, heading(empty));
             }
@@ -592,7 +614,10 @@ impl App {
                     if d.pinned.is_empty() && !d.groups.iter().any(|g| g.pinned) {
                         continue;
                     }
-                    list = list.push(Row::Pinned, container(heading("Pinned")).width(Fill));
+                    list = list.push(
+                        Row::Pinned,
+                        container(heading(lang.tr("Pinned"))).width(Fill),
+                    );
                     for &i in &d.pinned {
                         list = list.push(Row::Pin(d.chats[i].id), chat_item(i, true, "pinned"));
                     }
@@ -600,9 +625,13 @@ impl App {
                     list = list.push(
                         Row::Projects,
                         row![
-                            heading("Projects"),
+                            heading(lang.tr("Projects")),
                             horizontal_space(),
-                            icon_button(Icon::Plus, "New project", Msg::Open(Dialog::Project))
+                            icon_button(
+                                Icon::Plus,
+                                lang.tr("New project"),
+                                Msg::Open(Dialog::Project)
+                            )
                         ]
                         .align_y(Center),
                     );
@@ -619,10 +648,17 @@ impl App {
                     let mut label = row![
                         icon(if open { Icon::Down } else { Icon::Right }, DIM),
                         icon(Icon::Folder, if pinned || open { ACCENT } else { LABEL }),
-                        text(short(&group.name, 18))
-                            .size(14)
-                            .width(Fill)
-                            .wrapping(iced::widget::text::Wrapping::None),
+                        text(short(
+                            if group.key == ChatGroup::Ungrouped {
+                                lang.tr("Other chats")
+                            } else {
+                                &group.name
+                            },
+                            18
+                        ))
+                        .size(14)
+                        .width(Fill)
+                        .wrapping(iced::widget::text::Wrapping::None),
                         text(group.rows.len().to_string()).size(12).color(DIM)
                     ]
                     .align_y(Center)
@@ -647,7 +683,7 @@ impl App {
                         let anchor = container::Id::new(format!("project-options-{:?}", group.key));
                         header = header.push(
                             container(more_button(
-                                "Project options",
+                                lang.tr("Project options"),
                                 Msg::GroupOptions(group.key.clone(), anchor.clone()),
                             ))
                             .id(anchor)
@@ -671,7 +707,7 @@ impl App {
             if d.groups.is_empty() {
                 list = list.push(
                     Row::Plain,
-                    container(note("Chats will appear here.")).padding(9),
+                    container(note(lang.tr("Chats will appear here."))).padding(9),
                 );
             }
         }
@@ -689,7 +725,7 @@ impl App {
                     chooser(
                         projects,
                         s.project,
-                        "Agent project",
+                        lang.tr("Agent project"),
                         |id| Msg::Select(Selection {
                             project: Some(id),
                             ..Selection::default()
@@ -698,32 +734,13 @@ impl App {
                     ),
                     icon_button(
                         Icon::Plus,
-                        "Add an AI agent",
+                        lang.tr("Add an AI agent"),
                         Msg::Open(Dialog::Agent(None))
                     )
                 ]
                 .align_y(Center)
                 .spacing(3),
             );
-            if self.nav.manage {
-                if let Some(id) = s.agent {
-                    footer = footer.push(row![
-                        link("Edit agent", Msg::Open(Dialog::Agent(Some(id)))),
-                        horizontal_space(),
-                        danger("Delete agent", Msg::Open(Dialog::Remove(Entity::Agent(id))))
-                    ]);
-                }
-                if let Some(ws) = s.project {
-                    footer = footer.push(row![
-                        link("New project", Msg::Open(Dialog::Project)),
-                        horizontal_space(),
-                        danger(
-                            "Delete project",
-                            Msg::Open(Dialog::Remove(Entity::Workspace(ws)))
-                        )
-                    ]);
-                }
-            }
         }
         footer = footer.push(self.limits.indicators());
         container(column![header, list.view(), footer].spacing(10))

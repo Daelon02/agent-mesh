@@ -58,6 +58,7 @@ impl Editor {
 pub struct Graph {
     pub scope: GraphScope,
     pub editor: Editor,
+    pub(super) default_mode: EdgeMode,
     pub camera: Option<Camera>,
 }
 impl Default for Graph {
@@ -65,15 +66,29 @@ impl Default for Graph {
         Self {
             scope: GraphScope::AllProjects,
             editor: Editor::default(),
+            default_mode: EdgeMode::Manual,
             camera: None,
         }
     }
 }
 impl Graph {
+    pub fn set_default(&mut self, mode: EdgeMode) {
+        self.default_mode = mode;
+        if self.editor.id.is_none() {
+            self.editor.mode = mode;
+            if let EdgeMode::Auto { max_hops } = mode {
+                self.editor.hops = max_hops.to_string();
+            }
+        }
+    }
+    pub fn reset_editor(&mut self) {
+        self.editor = Editor::default();
+        self.set_default(self.default_mode);
+    }
     pub fn switch(&mut self, scope: GraphScope) {
         self.scope = scope;
         self.camera = None;
-        self.editor = Editor::default();
+        self.reset_editor();
     }
     pub fn sync(&mut self, data: &Data) {
         if let GraphScope::Project(ws) = self.scope {
@@ -90,7 +105,7 @@ impl Graph {
             .id
             .is_some_and(|id| !data.graph.edges.iter().any(|e| e.id == id))
         {
-            self.editor = Editor::default();
+            self.reset_editor();
         }
     }
     pub fn edit(&mut self, data: &Data, id: Option<EdgeId>) {
@@ -112,6 +127,9 @@ impl Graph {
                 template: e.transform_template.clone().unwrap_or_default(),
             })
             .unwrap_or_default();
+        if self.editor.id.is_none() {
+            self.set_default(self.default_mode);
+        }
     }
     pub fn visible(&self, ws: Option<WorkspaceId>) -> bool {
         self.scope == GraphScope::AllProjects
@@ -231,14 +249,18 @@ impl Curve {
     }
 }
 
-pub fn label(mode: EdgeMode) -> (String, Color) {
+pub fn label(lang: UiLanguage, mode: EdgeMode) -> (String, Color) {
     match mode {
-        EdgeMode::Auto { max_hops } => (format!("Auto({max_hops})"), ACCENT),
-        EdgeMode::RequireApproval => ("Approval".into(), AMBER),
-        EdgeMode::Manual => ("Manual".into(), view::MANUAL),
+        EdgeMode::Auto { max_hops } => (
+            localized!(lang, "Auto({max_hops})", "Авто({max_hops})"),
+            ACCENT,
+        ),
+        EdgeMode::RequireApproval => (lang.tr("Approval").into(), AMBER),
+        EdgeMode::Manual => (lang.tr("Manual").into(), view::MANUAL),
     }
 }
 pub struct Board<'a> {
+    lang: UiLanguage,
     data: &'a Data,
     graph: &'a Graph,
     groups: Vec<(&'a str, Rectangle)>,
@@ -247,7 +269,7 @@ pub struct Board<'a> {
     queued: HashSet<EdgeId>,
 }
 impl<'a> Board<'a> {
-    pub fn new(data: &'a Data, graph: &'a Graph) -> Self {
+    pub fn new(lang: UiLanguage, data: &'a Data, graph: &'a Graph) -> Self {
         let mut positions = HashMap::new();
         let mut groups = vec![];
         let mut per_project: HashMap<_, Vec<_>> = HashMap::new();
@@ -300,6 +322,7 @@ impl<'a> Board<'a> {
             .chain(data.graph.pending_approvals.iter().map(|p| p.edge_id))
             .collect();
         Self {
+            lang,
             data,
             graph,
             groups,
@@ -476,6 +499,7 @@ impl canvas::Program<Msg> for Board<'_> {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let lang = self.lang;
         let mut f = Frame::new(
             renderer,
             Size::new(bounds.x + bounds.width, bounds.y + bounds.height),
@@ -517,7 +541,7 @@ impl canvas::Program<Msg> for Board<'_> {
             };
             let curve = Curve::new(a, b);
             let b = curve.end;
-            let (label, c) = label(e.mode);
+            let (label, c) = label(lang, e.mode);
             let active = self.active.contains(&e.id);
             let queued = self.queued.contains(&e.id);
             let d = (b - curve.last) * (1. / curve.last.distance(b).max(1.));
@@ -547,7 +571,7 @@ impl canvas::Program<Msg> for Board<'_> {
                 c,
             );
             let mid = curve.at(0.5);
-            let width = if label == "Approval" { 70. } else { 62. };
+            let width = (label.chars().count() as f32 * 7.5 + 16.).max(62.);
             let tall = active || queued;
             let height = if tall { 38. } else { 22. };
             box_at(
@@ -570,7 +594,12 @@ impl canvas::Program<Msg> for Board<'_> {
             });
             if tall {
                 f.fill_text(Text {
-                    content: if active { "Active" } else { "Queued" }.into(),
+                    content: if active {
+                        lang.tr("Active")
+                    } else {
+                        lang.tr("Queued")
+                    }
+                    .into(),
                     position: mid + Vector::new(0., 8.),
                     color: TEXT,
                     size: 11.into(),
@@ -583,7 +612,7 @@ impl canvas::Program<Msg> for Board<'_> {
         for n in &self.data.graph.nodes {
             let a = &n.agent;
             let Some(p) = pos(a.id) else { continue };
-            let (state, c) = status(&n.state);
+            let (state, c) = status(lang, &n.state);
             let live = matches!(
                 n.state,
                 RunState::Streaming | RunState::PendingApproval { .. }
@@ -631,7 +660,7 @@ impl canvas::Program<Msg> for Board<'_> {
                 short(
                     a.selected_model
                         .as_ref()
-                        .map_or("Default model", |m| m.0.as_str()),
+                        .map_or(lang.tr("Default model"), |m| m.0.as_str()),
                     25,
                 ),
                 13.,

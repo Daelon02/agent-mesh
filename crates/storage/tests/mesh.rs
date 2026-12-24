@@ -574,3 +574,125 @@ async fn bulk_discard_rolls_back_on_error_and_persists_after_reopen() -> AppResu
     reopened.pool().close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("settings.db").display());
+    use sqlx::{migrate::Migrate, Connection};
+    let sql_err = |e: sqlx::Error| AppError::Storage(e.to_string());
+    let migration_err = |e: sqlx::migrate::MigrateError| AppError::Storage(e.to_string());
+    let mut legacy = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("settings.db"))
+            .create_if_missing(true),
+    )
+    .await
+    .map_err(sql_err)?;
+    legacy
+        .ensure_migrations_table()
+        .await
+        .map_err(migration_err)?;
+    for script in sqlx::migrate!("../../migrations")
+        .iter()
+        .filter(|m| m.version <= 11)
+    {
+        legacy.apply(script).await.map_err(migration_err)?;
+    }
+    let checksum = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT checksum FROM _sqlx_migrations WHERE version = 9 AND description = 'chat forks'",
+    )
+    .fetch_one(&mut legacy)
+    .await
+    .map_err(sql_err)?;
+    let id = chat(A).id;
+    sqlx::query("INSERT INTO workspaces VALUES (?, ?, ?)")
+        .bind("ws")
+        .bind("Project")
+        .bind(NOW)
+        .execute(&mut legacy)
+        .await
+        .map_err(sql_err)?;
+    sqlx::query("INSERT INTO agents (id, workspace_id, name, provider_kind, auth_mode_json, node_target_json, system_prompt, canvas_x, canvas_y, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(A.to_string()).bind("ws").bind("Agent").bind("ChatGpt").bind("{}").bind(r#""Local""#)
+        .bind("").bind(0).bind(0).bind(NOW).execute(&mut legacy).await.map_err(sql_err)?;
+    sqlx::query("INSERT INTO chats (id, agent_id, title, created_at, fork_message_count) VALUES (?, ?, ?, ?, ?)")
+        .bind(id.to_string()).bind(A.to_string()).bind("Fork").bind(NOW).bind(3)
+        .execute(&mut legacy).await.map_err(sql_err)?;
+    sqlx::query("INSERT INTO chat_drafts VALUES (?, ?)")
+        .bind(id.to_string())
+        .bind("Keep draft")
+        .execute(&mut legacy)
+        .await
+        .map_err(sql_err)?;
+    legacy.close().await.map_err(sql_err)?;
+
+    let upgraded = SqliteRepository::connect_and_migrate(&url).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, Vec<u8>>("SELECT checksum FROM _sqlx_migrations WHERE version = 9")
+            .fetch_one(upgraded.pool())
+            .await
+            .map_err(sql_err)?,
+        checksum
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT version FROM _sqlx_migrations WHERE description = 'app settings'"
+        )
+        .fetch_one(upgraded.pool())
+        .await
+        .map_err(sql_err)?,
+        12
+    );
+    assert_eq!(upgraded.get_chat(id).await?.id, id);
+    assert_eq!(upgraded.load_draft(id).await?.text, "Keep draft");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT fork_message_count FROM chats WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_one(upgraded.pool())
+            .await
+            .map_err(sql_err)?,
+        3
+    );
+    assert!(upgraded.load_settings().await? == AppSettings::default());
+    assert!(sqlx::query("INSERT INTO app_settings VALUES (?, ?, ?)")
+        .bind("invalid")
+        .bind("not-json")
+        .bind(0)
+        .execute(upgraded.pool())
+        .await
+        .is_err());
+    sqlx::query("INSERT INTO app_settings VALUES (?, ?, ?)")
+        .bind("app")
+        .bind(r#"{"theme_preset":"Nord"}"#)
+        .bind(NOW)
+        .execute(upgraded.pool())
+        .await
+        .map_err(sql_err)?;
+    let prior = upgraded.load_settings().await?;
+    assert_eq!(prior.ui_language, UiLanguage::English);
+    assert_eq!(prior.theme_preset, ThemePreset::Nord);
+    let mut settings = AppSettings {
+        ui_language: UiLanguage::Ukrainian,
+        theme_preset: ThemePreset::Nord,
+        send_shortcut: SendShortcut::CtrlEnter,
+        ui_font_scale: FontScale::Large,
+        global_instructions: "Відповідай українською.\nCheck sources.".into(),
+        default_edge_mode: EdgeMode::Auto { max_hops: 4 },
+    };
+    upgraded.save_settings(&settings).await?;
+    upgraded.pool().close().await;
+    let reopened = SqliteRepository::connect_and_migrate(&url).await?;
+    assert!(reopened.load_settings().await? == settings);
+    settings.global_instructions = "access_token=placeholder".into();
+    assert!(reopened.save_settings(&settings).await.is_err());
+    settings.global_instructions.clear();
+    settings.default_edge_mode = EdgeMode::Auto { max_hops: 0 };
+    assert!(reopened.save_settings(&settings).await.is_err());
+    assert_eq!(
+        reopened.load_settings().await?.theme_preset,
+        ThemePreset::Nord
+    );
+    reopened.pool().close().await;
+    Ok(())
+}

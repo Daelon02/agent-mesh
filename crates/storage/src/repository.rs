@@ -30,6 +30,8 @@ pub struct MessageLink {
 /// time and ownership. Lists are ordered by creation time, then ID.
 #[async_trait]
 pub trait MeshRepository: Send + Sync {
+    async fn load_settings(&self) -> AppResult<core_domain::AppSettings>;
+    async fn save_settings(&self, settings: &core_domain::AppSettings) -> AppResult<()>;
     async fn create_workspace(&self, value: &Workspace) -> AppResult<()>;
     async fn get_workspace(&self, id: WorkspaceId) -> AppResult<Workspace>;
     async fn list_workspaces(&self) -> AppResult<Vec<Workspace>>;

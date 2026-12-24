@@ -23,9 +23,9 @@ fn preview(value: &str) -> Ui<'static> {
         .into()
 }
 
-fn chat_title(d: &Data, id: ChatId, compact: bool) -> String {
+fn chat_title(lang: UiLanguage, d: &Data, id: ChatId, compact: bool) -> String {
     let Some(chat) = d.chat(id) else {
-        return "New conversation".into();
+        return lang.tr("New conversation").into();
     };
     format!(
         "{}  /  {}",
@@ -36,9 +36,10 @@ fn chat_title(d: &Data, id: ChatId, compact: bool) -> String {
 
 impl App {
     pub(super) fn inbox(&self, d: &Data) -> Ui<'static> {
+        let lang = self.language();
         let heading = column![
-            title("Mission Control", 24),
-            note("Activity across all projects")
+            title(lang.tr("Mission Control"), 24),
+            note(lang.tr("Activity across all projects"))
         ]
         .spacing(6);
         container(
@@ -54,6 +55,7 @@ impl App {
     }
 
     pub(super) fn activity_panel(&self, d: &Data, compact: bool) -> Ui<'static> {
+        let lang = self.language();
         let mission = &self.mission;
         let filter = mission.filter;
         let pill = |label: &str, kind| {
@@ -80,13 +82,13 @@ impl App {
             })
         };
         let left = row![
-            pill("All", Filter::All),
-            pill("Approvals", Filter::Approvals)
+            pill(lang.tr("All"), Filter::All),
+            pill(lang.tr("Approvals"), Filter::Approvals)
         ]
         .spacing(4);
         let right = row![
-            pill("Running", Filter::Running),
-            pill("Unread", Filter::Unread)
+            pill(lang.tr("Running"), Filter::Running),
+            pill(lang.tr("Unread"), Filter::Unread)
         ]
         .spacing(4);
         let filters: Ui<'static> = if compact {
@@ -107,7 +109,7 @@ impl App {
                     short(d.name(p.target_agent_id), limit)
                 );
                 let mut body = column![
-                    text("Pending Approval").size(12).color(AMBER),
+                    text(lang.tr("Pending Approval")).size(12).color(AMBER),
                     title(names, 15)
                 ]
                 .width(Fill)
@@ -117,7 +119,7 @@ impl App {
                 }
                 let actions = row![
                     small(
-                        "Approve",
+                        lang.tr("Approve"),
                         BG,
                         ACCENT,
                         Msg::Run(Action::Approve(
@@ -127,13 +129,18 @@ impl App {
                         ))
                     ),
                     small(
-                        "Reject",
+                        lang.tr("Reject"),
                         RED,
                         RAISED,
                         Msg::Run(Action::Reject(source, edge))
                     ),
                     horizontal_space(),
-                    small("Open Chat", TEXT, RAISED, Msg::ChooseChat(p.source_chat_id))
+                    small(
+                        lang.tr("Open Chat"),
+                        TEXT,
+                        RAISED,
+                        Msg::ChooseChat(p.source_chat_id)
+                    )
                 ]
                 .spacing(6)
                 .align_y(Center);
@@ -150,27 +157,33 @@ impl App {
         }
         if filter.includes(Filter::Running) {
             for run in &d.graph.runs {
-                let stage = self
-                    .feed
-                    .drafts
-                    .get(&run.run_id)
-                    .map_or("Streaming", |draft| {
-                        if draft.stage == providers::ReplyStage::Writing {
-                            "Streaming"
-                        } else {
-                            stage_name(draft.stage)
-                        }
-                    });
+                let stage =
+                    self.feed
+                        .drafts
+                        .get(&run.run_id)
+                        .map_or(lang.tr("Streaming"), |draft| {
+                            if draft.stage == providers::ReplyStage::Writing {
+                                lang.tr("Streaming")
+                            } else {
+                                stage_name(lang, draft.stage)
+                            }
+                        });
                 let status = row![
                     dot(ACCENT),
                     text(stage).size(13).color(ACCENT),
                     horizontal_space(),
-                    small("Stop", TEXT, RAISED, Msg::Run(Action::Cancel(run.chat_id)))
+                    small(
+                        lang.tr("Stop"),
+                        TEXT,
+                        RAISED,
+                        Msg::Run(Action::Cancel(run.chat_id))
+                    )
                 ]
                 .align_y(Center)
                 .spacing(8);
                 let jump = button(
-                    column![status, title(chat_title(d, run.chat_id, compact), 15)].spacing(6),
+                    column![status, title(chat_title(lang, d, run.chat_id, compact), 15)]
+                        .spacing(6),
                 )
                 .padding(padding)
                 .width(Fill)
@@ -184,8 +197,8 @@ impl App {
             unread.sort_unstable_by_key(|(id, (run, _))| std::cmp::Reverse((run.0, id.0)));
             for (&id, (_, outcome)) in unread {
                 let (label, color, detail) = match outcome {
-                    Outcome::Completed(s) => ("Completed", ACCENT, s),
-                    Outcome::Failed(s) => ("Failed", RED, s),
+                    Outcome::Completed(s) => (lang.tr("Completed"), ACCENT, s),
+                    Outcome::Failed(s) => (lang.tr("Failed"), RED, s),
                 };
                 let status = row![
                     dot(color),
@@ -195,7 +208,8 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Center);
-                let mut body = column![status, title(chat_title(d, id, compact), 15)].spacing(9);
+                let mut body =
+                    column![status, title(chat_title(lang, d, id, compact), 15)].spacing(9);
                 if !detail.is_empty() {
                     body = body.push(preview(detail));
                 }
@@ -210,10 +224,10 @@ impl App {
         }
         if mission.count(&d.graph, filter) == 0 {
             let label = match filter {
-                Filter::All => "All caught up",
-                Filter::Approvals => "No pending approvals",
-                Filter::Running => "No active conversations",
-                Filter::Unread => "No unread replies",
+                Filter::All => lang.tr("All caught up"),
+                Filter::Approvals => lang.tr("No pending approvals"),
+                Filter::Running => lang.tr("No active conversations"),
+                Filter::Unread => lang.tr("No unread replies"),
             };
             cards = cards.push(
                 container(note(label))

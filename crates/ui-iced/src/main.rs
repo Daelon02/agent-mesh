@@ -1,4 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[macro_use]
+mod i18n;
 mod actions;
 mod artifact;
 mod attachments;
@@ -10,6 +12,7 @@ mod import;
 mod limits;
 mod mission;
 mod palette;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -18,6 +21,7 @@ mod viewer;
 use actions::{Action, Dialog, Effect, Form};
 use core_domain::*;
 use data::{Data, Diagnostics, Feed, Placement, Selection};
+use i18n::Translate;
 use iced::{Point, Size, Subscription, Task};
 use orchestrator::{Entity, GraphScope, MeshOrchestrator, OrchestratorEvent as Event};
 use providers::LoginStage;
@@ -33,7 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _logs = telemetry::init(&dir.join("logs"))?;
     tracing::info!("Starting Agent Mesh");
     iced::application("Agent Mesh", App::update, App::view)
-        .theme(|_| view::theme())
+        .theme(|app: &App| view::theme(app.settings.values.theme_preset))
+        .scale_factor(|app| app.settings.scale())
         .subscription(App::subscription)
         .window(iced::window::Settings {
             size: Size::new(1320., 840.),
@@ -54,13 +59,14 @@ enum Tab {
     Inbox,
     Graph,
     Logs,
+    Settings,
 }
 #[derive(Clone)]
 enum Msg {
     CloseRequested(iced::window::Id),
     SaveDrafts,
     DraftsSaved(Vec<ChatId>),
-    Ready(Result<MeshOrchestrator, String>),
+    Ready(Result<(MeshOrchestrator, AppSettings), String>),
     Retry,
     Loaded(Result<Arc<Data>, String>),
     Event(Option<Event>),
@@ -85,7 +91,7 @@ enum Msg {
     CheckDraft(ChatId, bool),
     ReviewDrafts(drafts::Scope),
     Expand(ChatGroup, bool),
-    Manage,
+    Settings(settings::Input),
     ChooseGroup(ChatGroup),
     Pin(ChatId, bool),
     SetModel(ChatId, Option<ModelId>),
@@ -133,7 +139,7 @@ enum Msg {
     Template(String),
     SaveEdge,
     Logs(&'static str, usize),
-    LogResult(u64, Result<Arc<Diagnostics>, String>),
+    LogResult(u64, Result<Arc<String>, String>),
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,7 +161,6 @@ struct Navigation {
     search: Option<String>,
     expanded: HashMap<ChatGroup, bool>,
     remembered: HashMap<AgentId, ChatId>,
-    manage: bool,
     saving_models: HashSet<ChatId>,
 }
 struct LoginAttempt {
@@ -193,6 +198,8 @@ struct App {
     limit: usize,
     log_revision: u64,
     diagnostics: Arc<Diagnostics>,
+    log_lines: Arc<String>,
+    settings: settings::State,
 }
 fn error(err: AppError) -> String {
     tracing::warn!("Application action failed");
@@ -206,6 +213,10 @@ fn error(err: AppError) -> String {
     }
 }
 impl App {
+    fn language(&self) -> UiLanguage {
+        self.settings.values.ui_language
+    }
+
     fn boot(path: PathBuf) -> (Self, Task<Msg>) {
         let app = Self {
             nav: Navigation::default(),
@@ -238,6 +249,8 @@ impl App {
             limit: 100,
             log_revision: 0,
             diagnostics: Arc::default(),
+            log_lines: Arc::default(),
+            settings: settings::State::new(AppSettings::default()),
         };
         let task = app.init();
         (app, task)
@@ -245,7 +258,11 @@ impl App {
     fn init(&self) -> Task<Msg> {
         let dir = self.path.clone();
         Task::perform(
-            async move { data::connect(&dir).await.map_err(error) },
+            async move {
+                let engine = data::connect(&dir).await.map_err(error)?;
+                let settings = engine.load_settings().await.map_err(error)?;
+                Ok((engine, settings))
+            },
             Msg::Ready,
         )
     }
@@ -335,6 +352,7 @@ impl App {
             return Task::none();
         };
         let path = self.path.clone();
+        let lang = self.language();
         if let Action::Login(id) = action {
             if self.signing_in.contains_key(&id) {
                 return Task::none();
@@ -353,7 +371,7 @@ impl App {
             };
             self.notice = Some((message.into(), false));
             let (task, handle) = Task::perform(
-                async move { action.run(e, path).await.map_err(error) },
+                async move { action.run(e, path, lang).await.map_err(error) },
                 move |r| Msg::LoginDone(id, r),
             )
             .abortable();
@@ -374,7 +392,7 @@ impl App {
                             .is_some_and(|d| d.loading > 0)
                 }) {
                     self.notice = Some((
-                        "Зачекайте, поки завершиться надсилання або завантаження вкладень.".into(),
+                        "Wait for sending or attachment loading to finish.".into(),
                         true,
                     ));
                     return Task::none();
@@ -396,7 +414,7 @@ impl App {
                 if let Some(write) = pending {
                     write.await;
                 }
-                action.run(e, path).await.map_err(error)
+                action.run(e, path, lang).await.map_err(error)
             },
             move |r| Msg::Done(r, dialog, Arc::clone(&composers)),
         )
@@ -405,13 +423,15 @@ impl App {
         self.log_revision += 1;
         let rev = self.log_revision;
         Task::perform(
-            data::diagnostics(self.path.clone(), self.file, self.limit),
+            data::log_tail(self.path.clone(), self.file, self.limit),
             move |r| Msg::LogResult(rev, r.map(Arc::new).map_err(error)),
         )
     }
     fn select(&mut self, s: Selection) -> Task<Msg> {
         if self.selection.project != s.project {
             self.graph = graph::Graph::default();
+            self.graph
+                .set_default(self.settings.values.default_edge_mode);
         }
         self.selection = s;
         self.tab = Tab::Chats;
@@ -444,7 +464,9 @@ impl App {
             Msg::CloseRequested(id) => self.autosave.close(id),
             Msg::SaveDrafts => return self.save_drafts(),
             Msg::DraftsSaved(failed) => self.drafts_saved(failed),
-            Msg::Ready(Ok(e)) => {
+            Msg::Ready(Ok((e, settings))) => {
+                self.graph.set_default(settings.default_edge_mode);
+                self.settings = settings::State::new(settings);
                 self.engine = Some(e);
                 return self.reload();
             }
@@ -495,7 +517,7 @@ impl App {
                             .unread
                             .retain(|chat, _| data.chat(*chat).is_some());
                         if let Some(menu) = &mut self.palette {
-                            menu.refresh(&data);
+                            menu.refresh(&data, self.settings.values.ui_language);
                         }
                         self.selection = data.selection;
                         if let Some((id, tab)) = self.inspector {
@@ -579,7 +601,12 @@ impl App {
                     return Task::none();
                 }
                 let usage = if result.is_ok() {
-                    self.refresh_limits(Some(id))
+                    let diagnostics = if self.tab == Tab::Settings {
+                        self.settings_diagnostics()
+                    } else {
+                        Task::none()
+                    };
+                    Task::batch([self.refresh_limits(Some(id)), diagnostics])
                 } else {
                     Task::none()
                 };
@@ -597,7 +624,21 @@ impl App {
                 }
                 match result {
                     Err(e) => self.notice = Some((e, true)),
+                    Ok(Effect::Select(s)) if dialog && self.tab == Tab::Settings => {
+                        self.selection = s;
+                    }
                     Ok(Effect::Select(s)) => return self.select(s),
+                    Ok(Effect::HealthChecked(id, status)) => {
+                        self.settings.health.insert(id, status);
+                        self.notice = Some((
+                            format!(
+                                "{} · {}",
+                                self.feed.data.name(id),
+                                self.language().tr(status)
+                            ),
+                            false,
+                        ));
+                    }
                     Ok(Effect::Notice(n)) => self.notice = Some((n, false)),
                     Ok(Effect::DraftsDiscarded) => {
                         for &id in composers.iter() {
@@ -615,7 +656,7 @@ impl App {
                             }
                         }
                     }
-                    Ok(Effect::EdgeSaved) => self.graph.editor = graph::Editor::default(),
+                    Ok(Effect::EdgeSaved) => self.graph.reset_editor(),
                     Ok(Effect::Split(id)) => self.selection.split = Some(id),
                     Ok(Effect::Reload) => {}
                 }
@@ -626,6 +667,9 @@ impl App {
             Msg::Tab(tab) => {
                 self.tab = tab;
                 self.notice = None;
+                if tab == Tab::Settings {
+                    return self.settings_diagnostics();
+                }
                 if tab == Tab::Logs {
                     return self.logs();
                 }
@@ -745,13 +789,7 @@ impl App {
             Msg::Expand(key, opened) => {
                 self.nav.expanded.insert(key, opened);
             }
-            Msg::Manage => {
-                if self.selection.split.is_some() {
-                    self.inspector = None;
-                }
-                self.nav.manage = self.tab != Tab::Chats || !self.nav.manage;
-                self.tab = Tab::Chats;
-            }
+            Msg::Settings(input) => return self.settings_update(input),
             Msg::ChooseGroup(group) => {
                 if let Some(form) = self.form.as_mut() {
                     let new_folder = matches!(&group,ChatGroup::Folder(name) if name.is_empty());
@@ -940,7 +978,7 @@ impl App {
             Msg::LogResult(rev, r) => {
                 if rev == self.log_revision {
                     match r {
-                        Ok(d) => self.diagnostics = d,
+                        Ok(d) => self.log_lines = d,
                         Err(e) => self.notice = Some((e, true)),
                     }
                 }

@@ -26,8 +26,16 @@ fn nav(icon_kind: Icon, name: &str, selected: bool, action: Msg, count: usize) -
         .padding(0)
         .style(move |_, s| btn(bg, fg, s))
         .on_press(action);
-    let indicator = container(Space::new(3, 20))
-        .style(move |_| surface(if selected { ACCENT } else { Color::TRANSPARENT }, 2.));
+    let indicator = container(Space::new(3, 20)).style(move |theme: &Theme| {
+        surface(
+            if selected {
+                theme.palette().primary
+            } else {
+                Color::TRANSPARENT
+            },
+            2.,
+        )
+    });
     tooltip(
         row![indicator, Space::with_width(4), item].align_y(Center),
         text(name.to_owned()).size(13),
@@ -41,6 +49,7 @@ fn nav(icon_kind: Icon, name: &str, selected: bool, action: Msg, count: usize) -
 
 impl App {
     pub(super) fn navigation(&self) -> Ui<'static> {
+        let lang = self.language();
         let g = &self.feed.data.graph;
         let count = self.mission.count(g, mission::Filter::All);
         let route =
@@ -50,16 +59,15 @@ impl App {
                 .center_x(Fill)
                 .height(44)
                 .align_y(Center),
-            route(Icon::Chat, "Chats", Tab::Chats, 0),
-            route(Icon::Inbox, "Inbox", Tab::Inbox, count),
-            route(Icon::Graph, "Graph", Tab::Graph, 0),
+            route(Icon::Chat, lang.tr("Chats"), Tab::Chats, 0),
+            route(Icon::Inbox, lang.tr("Inbox"), Tab::Inbox, count),
+            route(Icon::Graph, lang.tr("Graph"), Tab::Graph, 0),
             vertical_space(),
-            route(Icon::Logs, "Logs & Diagnostics", Tab::Logs, 0),
-            nav(
+            route(Icon::Logs, lang.tr("Logs"), Tab::Logs, 0),
+            route(
                 Icon::Settings,
-                "Manage agents and projects",
-                self.tab == Tab::Chats && self.nav.manage,
-                Msg::Manage,
+                lang.tr("Settings · Ctrl+,"),
+                Tab::Settings,
                 0
             )
         ]
@@ -73,6 +81,7 @@ impl App {
     }
 
     pub(super) fn approvals(&self, d: &Data) -> Ui<'static> {
+        let lang = self.language();
         let mut approvals = column![].spacing(5);
         for p in &d.graph.pending_approvals {
             let source = p.source_message_id;
@@ -87,7 +96,7 @@ impl App {
             approvals = approvals.push(
                 container(
                     row![
-                        badge("Approval", AMBER),
+                        badge(lang.tr("Approval"), AMBER),
                         link(
                             format!(
                                 "{} → {}",
@@ -98,14 +107,14 @@ impl App {
                         ),
                         horizontal_space(),
                         action(
-                            "Approve",
+                            lang.tr("Approve"),
                             Msg::Run(Action::Approve(
                                 source,
                                 edge,
                                 d.visible_target(p.target_agent_id)
                             ))
                         ),
-                        danger("Reject", Msg::Run(Action::Reject(source, edge)))
+                        danger(lang.tr("Reject"), Msg::Run(Action::Reject(source, edge)))
                     ]
                     .spacing(8)
                     .align_y(Center),
@@ -119,14 +128,15 @@ impl App {
     }
 
     fn split_button(&self, d: &Data, id: AgentId) -> Ui<'static> {
+        let lang = self.language();
         let neighbors = d.neighbors(id);
         let open = d.selection.split.is_some();
         let (msg, hint) = if open {
-            (Msg::Split(None), "Single view")
+            (Msg::Split(None), lang.tr("Single view"))
         } else if let Some(peer) = d.latest_neighbor(&neighbors) {
-            (Msg::Split(Some(peer)), "Split view")
+            (Msg::Split(Some(peer)), lang.tr("Split view"))
         } else if neighbors.is_empty() {
-            (Msg::Tab(Tab::Graph), "Link agents to enable Split")
+            (Msg::Tab(Tab::Graph), lang.tr("Link agents to enable Split"))
         } else {
             let choices = d
                 .graph
@@ -136,14 +146,19 @@ impl App {
                 .map(|n| {
                     Choice(
                         n.agent.id,
-                        format!("New chat · {}", short(&n.agent.name, 20)),
+                        localized!(
+                            lang,
+                            "New chat · {}",
+                            "Новий чат · {}",
+                            short(&n.agent.name, 20)
+                        ),
                     )
                 })
                 .collect();
             return container(rail::chooser(
                 choices,
                 None,
-                "Split",
+                lang.tr("Split"),
                 |id| Msg::Run(Action::NewSplit(id)),
                 13,
             ))
@@ -154,7 +169,7 @@ impl App {
             .align_y(Center)
             .spacing(6);
         if !open {
-            label = label.push(text("Split").size(13));
+            label = label.push(text(lang.tr("Split")).size(13));
         }
         rail::tip(
             button(label)
@@ -172,6 +187,7 @@ impl App {
         agent: &AgentConfig,
         chat: Option<ChatId>,
     ) -> Ui<'static> {
+        let lang = self.language();
         let id = agent.id;
         let split = d.selection.split.is_some();
         let second = split && chat == d.selection.split;
@@ -192,7 +208,7 @@ impl App {
             container(rail::chooser(
                 choices,
                 chat,
-                "Linked chat",
+                lang.tr("Linked chat"),
                 |id| Msg::Split(Some(id)),
                 14,
             ))
@@ -218,24 +234,26 @@ impl App {
                 short(name, 90),
             )
         };
-        let model = chat.and_then(|c| d.model(c)).map_or("Default", |model| {
-            d.models
-                .get(&id)
-                .and_then(|items| items.iter().find(|m| m.model_id == *model))
-                .map_or(model.0.as_str(), |m| m.display_name.as_str())
-        });
+        let model = chat
+            .and_then(|c| d.model(c))
+            .map_or(lang.tr("Default"), |model| {
+                d.models
+                    .get(&id)
+                    .and_then(|items| items.iter().find(|m| m.model_id == *model))
+                    .map_or(model.0.as_str(), |m| m.display_name.as_str())
+            });
         let (state, color) = if chat.is_some_and(|c| d.active(c)) {
-            ("Streaming", ACCENT)
+            (lang.tr("Streaming"), ACCENT)
         } else {
             d.graph
                 .nodes
                 .iter()
                 .find(|n| n.agent.id == id)
-                .map_or(("Idle", MUTED), |n| match n.state {
+                .map_or((lang.tr("Idle"), MUTED), |n| match n.state {
                     RunState::Completed | RunState::Cancelled | RunState::Streaming => {
-                        ("Idle", MUTED)
+                        (lang.tr("Idle"), MUTED)
                     }
-                    _ => status(&n.state),
+                    _ => status(lang, &n.state),
                 })
         };
         let model_label = format!("{} · {}", provider(agent.provider_kind), model);
@@ -266,7 +284,11 @@ impl App {
                     .on_press(Msg::Pin(c, !pin))
                     .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
                     .into(),
-                if pin { "Unpin chat" } else { "Pin chat" },
+                if pin {
+                    lang.tr("Unpin chat")
+                } else {
+                    lang.tr("Pin chat")
+                },
             ));
         }
         let mut bar = row![container(bar).width(Fill)].align_y(Center).spacing(5);
@@ -281,7 +303,7 @@ impl App {
             let fg = if active { ACCENT } else { MUTED };
             let mut label = row![icon(Icon::Inspector, fg)].align_y(Center).spacing(5);
             if !split && !active {
-                label = label.push(text("Inspector").size(13));
+                label = label.push(text(lang.tr("Inspector")).size(13));
             }
             bar = bar.push(rail::tip(
                 button(label)
@@ -291,13 +313,13 @@ impl App {
                         btn(if active { RAISED } else { Color::TRANSPARENT }, fg, st)
                     })
                     .into(),
-                "Inspector",
+                lang.tr("Inspector"),
             ));
         }
         let anchor = container::Id::new(format!("agent-menu-{id}-{second}"));
         bar = bar.push(
             container(rail::more_button(
-                "Agent menu",
+                lang.tr("Agent menu"),
                 Msg::AgentOptions(id, anchor.clone()),
             ))
             .id(anchor),
@@ -328,14 +350,15 @@ impl App {
     }
 
     fn login_button(&self, a: &AgentConfig) -> Ui<'static> {
-        let login = button(text("Login").size(13))
+        let lang = self.language();
+        let login = button(text(lang.tr("Login")).size(13))
             .padding([5, 10])
-            .style(|_, s| btn(SELECTED, ACCENT, s))
+            .style(|theme: &Theme, s| btn(SELECTED, theme.palette().primary, s))
             .on_press(Msg::Run(Action::Login(a.id)));
         if a.provider_kind == ProviderKind::ClaudeDesktop {
             rail::tip(
                 login.into(),
-                "Claude Code requires Pro, Max or Ultra. Claude Free is unsupported.",
+                lang.tr("Claude Code requires Pro, Max or Ultra. Claude Free is unsupported."),
             )
         } else {
             login.into()
@@ -343,14 +366,15 @@ impl App {
     }
 
     pub(super) fn login_banner(&self, a: &AgentConfig, split: bool) -> Option<Ui<'static>> {
+        let lang = self.language();
         if let Some(login) = self.signing_in.get(&a.id) {
             let mut bar = row![
-                note(login_status(login.stage, a.provider_kind)),
+                note(login_status(lang, login.stage, a.provider_kind)),
                 horizontal_space()
             ]
             .align_y(Center);
             if login.stage == LoginStage::Browser {
-                bar = bar.push(soft("Cancel", Msg::CancelLogin(a.id)));
+                bar = bar.push(soft(lang.tr("Cancel"), Msg::CancelLogin(a.id)));
             }
             Some(container(bar).padding([4, 12]).into())
         } else if split && self.needs_login(a) {
@@ -370,6 +394,7 @@ impl App {
         anchor: iced::Rectangle,
         base: impl Into<Ui<'a>>,
     ) -> Ui<'a> {
+        let lang = self.language();
         let id = agent.id;
         let item = |label: &str, action| {
             button(text(label.to_owned()).size(14))
@@ -381,8 +406,8 @@ impl App {
         let mut options = column![
             container(title(short(&agent.name, 23), 14)).padding([6, 10]),
             iced::widget::horizontal_rule(8),
-            item("Refresh Models", Action::Models(id)),
-            item("Health", Action::Health(id))
+            item(lang.tr("Refresh Models"), Action::Models(id)),
+            item(lang.tr("Health"), Action::Health(id))
         ]
         .spacing(2);
         if !self.signing_in.contains_key(&id) {
@@ -390,11 +415,11 @@ impl App {
                 AuthChannel::OAuth | AuthChannel::Subscription => {
                     options = options
                         .push(iced::widget::horizontal_rule(8))
-                        .push(item("Login", Action::Login(id)))
-                        .push(item("Logout", Action::Logout(id)))
+                        .push(item(lang.tr("Login"), Action::Login(id)))
+                        .push(item(lang.tr("Logout"), Action::Logout(id)))
                 }
                 AuthChannel::WebSubscription => {
-                    options = options.push(item("Login in Chrome", Action::Login(id)))
+                    options = options.push(item(lang.tr("Login in Chrome"), Action::Login(id)))
                 }
                 _ => {}
             }

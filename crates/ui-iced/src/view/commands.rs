@@ -9,28 +9,31 @@ fn symbol(command: Command) -> Icon {
         Command::Open(Tab::Inbox) => Icon::Inbox,
         Command::Open(Tab::Graph) => Icon::Graph,
         Command::Open(Tab::Logs) => Icon::Logs,
-        Command::Agent(_) | Command::Refresh => Icon::Settings,
+        Command::Open(Tab::Settings) | Command::Agent(_) | Command::Refresh => Icon::Settings,
         Command::Project(_) => Icon::Folder,
         Command::Split => Icon::Split,
     }
 }
 
-pub(super) fn overlay<'a>(menu: &'a Palette, base: impl Into<Ui<'a>>) -> Ui<'a> {
+pub(super) fn overlay<'a>(lang: UiLanguage, menu: &'a Palette, base: impl Into<Ui<'a>>) -> Ui<'a> {
     let search = row![
         icon(Icon::Search, MUTED),
-        text_input("Search commands, chats, agents and projects", &menu.query)
-            .id(text_input::Id::new(palette::FIELD))
-            .on_input(|q| Msg::Palette(Input::Search(q)))
-            .padding(8)
-            .size(16)
-            .style(|_, _| text_input::Style {
-                background: PANEL.into(),
-                border: Border::default(),
-                icon: MUTED,
-                placeholder: MUTED,
-                value: TEXT,
-                selection: LINE,
-            }),
+        text_input(
+            lang.tr("Search commands, chats, agents and projects"),
+            &menu.query
+        )
+        .id(text_input::Id::new(palette::FIELD))
+        .on_input(|q| Msg::Palette(Input::Search(q)))
+        .padding(8)
+        .size(16)
+        .style(|_, _| text_input::Style {
+            background: PANEL.into(),
+            border: Border::default(),
+            icon: MUTED,
+            placeholder: MUTED,
+            value: TEXT,
+            selection: LINE,
+        }),
         button(text("Esc").size(12))
             .on_press(Msg::Palette(Input::Close))
             .padding([4, 8])
@@ -47,8 +50,8 @@ pub(super) fn overlay<'a>(menu: &'a Palette, base: impl Into<Ui<'a>>) -> Ui<'a> 
         .skip(menu.start())
         .take(WINDOW)
     {
-        if category != item.category() {
-            category = item.category();
+        if category != lang.tr(item.category()) {
+            category = lang.tr(item.category());
             results = results.push(container(section(category)).padding([6, 10]));
         }
         let selected = index == menu.selected;
@@ -78,14 +81,14 @@ pub(super) fn overlay<'a>(menu: &'a Palette, base: impl Into<Ui<'a>>) -> Ui<'a> 
     }
     if menu.items.is_empty() {
         results = results.push(
-            container(note("No results found"))
+            container(note(lang.tr("No results found")))
                 .center_x(Fill)
                 .padding(30),
         );
     }
     let count = menu.items.len();
     let footer = row![
-        text("↑ ↓   Navigate       Enter   Select")
+        text(lang.tr("↑ ↓   Navigate       Enter   Select"))
             .size(12)
             .color(MUTED),
         horizontal_space(),

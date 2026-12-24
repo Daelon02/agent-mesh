@@ -9,26 +9,31 @@ pub enum InspectorTab {
 
 impl App {
     pub(super) fn inspector_view(&self, d: &Data, id: ChatId, page: InspectorTab) -> Ui<'static> {
+        let lang = self.language();
         let Some(chat) = d.chat(id) else {
-            return note("Chat unavailable");
+            return note(lang.tr("Chat unavailable"));
         };
         let header = row![
-            title("Inspector", 16),
+            title(lang.tr("Inspector"), 16),
             horizontal_space(),
-            icon_button(Icon::Close, "Close inspector", Msg::ToggleInspector(id))
+            icon_button(
+                Icon::Close,
+                lang.tr("Close inspector"),
+                Msg::ToggleInspector(id)
+            )
         ]
         .height(44)
         .align_y(Center);
         let mut tabs = row![].spacing(4);
         for (label, kind) in [
-            ("Lineage", InspectorTab::Lineage),
-            ("Artifacts", InspectorTab::Artifacts),
+            (lang.tr("Lineage"), InspectorTab::Lineage),
+            (lang.tr("Artifacts"), InspectorTab::Artifacts),
         ] {
             tabs = tabs.push(tab(label, Msg::Inspect(id, kind), kind == page));
         }
         let content = match page {
-            InspectorTab::Lineage => lineage(d, chat),
-            InspectorTab::Artifacts => artifacts(d, chat),
+            InspectorTab::Lineage => lineage(lang, d, chat),
+            InspectorTab::Artifacts => artifacts(lang, d, chat),
         };
         let body = column![
             header,
@@ -46,7 +51,7 @@ impl App {
     }
 }
 
-fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
+fn lineage(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
     let agent = chat.agent_id;
     let mut list = column![].width(Fill).spacing(9);
     let mut related = HashMap::new();
@@ -74,7 +79,7 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
                         row![inbox::dot(ACCENT), title(short(d.name(agent), 24), 15)]
                             .align_y(Center)
                             .spacing(8),
-                        text("Current agent").color(MUTED).size(12)
+                        text(lang.tr("Current agent")).color(MUTED).size(12)
                     ]
                     .spacing(5),
                 )
@@ -90,7 +95,11 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
                 }),
             );
         }
-        list = list.push(section(if incoming { "Incoming" } else { "Outgoing" }));
+        list = list.push(section(if incoming {
+            lang.tr("Incoming")
+        } else {
+            lang.tr("Outgoing")
+        }));
         let mut empty = true;
         for edge in &d.graph.edges {
             let (from, to) = (edge.source_agent_id, edge.target_agent_id);
@@ -102,7 +111,7 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
                 continue;
             };
             empty = false;
-            let (label, color) = graph::label(edge.mode);
+            let (label, color) = graph::label(lang, edge.mode);
             let target = related
                 .get(&edge.id)
                 .and_then(|id| d.chat(*id))
@@ -115,7 +124,8 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
             ]
             .align_y(Center)
             .spacing(7);
-            let caption = target.map_or_else(|| "Open agent".into(), |c| short(&c.title, 28));
+            let caption =
+                target.map_or_else(|| lang.tr("Open agent").into(), |c| short(&c.title, 28));
             list = list.push(
                 button(
                     column![
@@ -136,9 +146,9 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
         }
         if empty {
             list = list.push(note(if incoming {
-                "No incoming connections"
+                lang.tr("No incoming connections")
             } else {
-                "No outgoing connections"
+                lang.tr("No outgoing connections")
             }));
         }
     }
@@ -149,7 +159,7 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
         .filter(|p| p.source_agent_id == agent || p.target_agent_id == agent)
         .collect();
     if !approvals.is_empty() {
-        list = list.push(section("Pending approvals"));
+        list = list.push(section(lang.tr("Pending approvals")));
         for p in approvals {
             let id = p.source_message_id;
             let mut card = column![text(format!(
@@ -166,14 +176,14 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
             card = card.push(
                 row![
                     action(
-                        "Approve",
+                        lang.tr("Approve"),
                         Msg::Run(Action::Approve(
                             id,
                             p.edge_id,
                             d.visible_target(p.target_agent_id)
                         ))
                     ),
-                    danger("Reject", Msg::Run(Action::Reject(id, p.edge_id)))
+                    danger(lang.tr("Reject"), Msg::Run(Action::Reject(id, p.edge_id)))
                 ]
                 .spacing(6),
             );
@@ -185,10 +195,12 @@ fn lineage(d: &Data, chat: &ChatThread) -> Ui<'static> {
             );
         }
     }
-    list.push(link("Open graph", Msg::Tab(Tab::Graph))).into()
+    list.push(link(lang.tr("Open graph"), Msg::Tab(Tab::Graph)))
+        .into()
 }
 
 fn artifact_card(
+    lang: UiLanguage,
     body: Ui<'static>,
     open: Msg,
     copy: Option<Msg>,
@@ -199,14 +211,17 @@ fn artifact_card(
         .width(Fill)
         .style(|_, s| btn(PANEL, TEXT, s))
         .on_press(open.clone());
-    let mut controls = row![message_action("Preview".into(), open), horizontal_space()]
-        .spacing(2)
-        .align_y(Center);
+    let mut controls = row![
+        message_action(lang.tr("Preview").into(), open),
+        horizontal_space()
+    ]
+    .spacing(2)
+    .align_y(Center);
     if let Some(copy) = copy {
-        controls = controls.push(message_action("Copy".into(), copy));
+        controls = controls.push(message_action(lang.tr("Copy").into(), copy));
     }
     controls = controls.push(message_action(
-        "Save as…".into(),
+        lang.tr("Save as…").into(),
         Msg::Artifact(artifact::Input::Save(source)),
     ));
     container(column![item, container(controls).padding([1, 5])])
@@ -216,7 +231,7 @@ fn artifact_card(
         .into()
 }
 
-fn artifacts(d: &Data, chat: &ChatThread) -> Ui<'static> {
+fn artifacts(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
     use artifact::{Input, Source};
     let mut files = column![].spacing(8);
     let mut code = column![].spacing(8);
@@ -246,6 +261,7 @@ fn artifacts(d: &Data, chat: &ChatThread) -> Ui<'static> {
             ]
             .spacing(7);
             code = code.push(artifact_card(
+                lang,
                 card.into(),
                 Msg::Artifact(Input::Open(source.clone())),
                 Some(Msg::CopyCode(Arc::clone(body))),
@@ -284,7 +300,7 @@ fn artifacts(d: &Data, chat: &ChatThread) -> Ui<'static> {
                 .push(
                     column![
                         text(short(&file.name, 22)).size(14),
-                        text(format!("{} KB", file.size.div_ceil(1024)))
+                        text(localized!(lang, "{} KB", "{} КБ", file.size.div_ceil(1024)))
                             .size(12)
                             .color(MUTED)
                     ]
@@ -292,29 +308,38 @@ fn artifacts(d: &Data, chat: &ChatThread) -> Ui<'static> {
                     .width(Fill),
                 )
                 .push(icon(Icon::Right, MUTED));
-            files = files.push(artifact_card(line.into(), open, copy, source));
+            files = files.push(artifact_card(lang, line.into(), open, copy, source));
         }
     }
     let mut list = column![].spacing(12).width(Fill);
     if nc > 0 {
         list = list
-            .push(section(&format!("Code blocks · {nc}")))
+            .push(section(&localized!(
+                lang,
+                "Code blocks · {nc}",
+                "Блоки коду · {nc}"
+            )))
             .push(code);
     }
     if nf > 0 {
         list = list
-            .push(section(&format!("Attachments · {nf}")))
+            .push(section(&localized!(
+                lang,
+                "Attachments · {nf}",
+                "Вкладення · {nf}"
+            )))
             .push(files);
     }
     if nc + nf == 0 {
         list = list.push(note(
-            "Code blocks and attachments from this chat will appear here.",
+            lang.tr("Code blocks and attachments from this chat will appear here."),
         ));
     }
     list.into()
 }
 
 pub(super) fn mention_menu(
+    lang: UiLanguage,
     d: &Data,
     source: AgentId,
     chat: ChatId,
@@ -328,9 +353,14 @@ pub(super) fn mention_menu(
             || input.line_count() > 1
         {
             let mut strip = row![
-                text(format!("Handoff → {}", short(d.name(target), 20)))
-                    .size(13)
-                    .color(ACCENT),
+                text(localized!(
+                    lang,
+                    "Handoff → {}",
+                    "Передати → {}",
+                    short(d.name(target), 20)
+                ))
+                .size(13)
+                .color(ACCENT),
                 horizontal_space()
             ]
             .align_y(Center);
@@ -346,11 +376,11 @@ pub(super) fn mention_menu(
                     && Some(p.source_message_id) == latest.map(|m| m.id)
             }) {
                 strip = strip.push(message_action(
-                    "Approve & send".into(),
+                    lang.tr("Approve & send").into(),
                     Msg::ConfirmHandoff(chat, p.source_message_id, p.edge_id),
                 ));
             } else if latest.is_none() {
-                strip = strip.push(note("No reply yet"));
+                strip = strip.push(note(lang.tr("No reply yet")));
             }
             return Some(container(strip).padding(6).into());
         }
@@ -368,7 +398,7 @@ pub(super) fn mention_menu(
     for n in &d.graph.nodes {
         *counts.entry(n.agent.name.to_lowercase()).or_insert(0usize) += 1;
     }
-    let mut list = column![section("Hand off last reply")].spacing(3);
+    let mut list = column![section(lang.tr("Hand off last reply"))].spacing(3);
     let mut found = false;
     for n in &d.graph.nodes {
         let a = &n.agent;
@@ -405,7 +435,7 @@ pub(super) fn mention_menu(
         );
     }
     if !found {
-        return Some(note("No matching agent"));
+        return Some(note(lang.tr("No matching agent")));
     }
     Some(
         container(scrollable(list).height(iced::Length::Shrink))

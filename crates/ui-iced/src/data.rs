@@ -55,25 +55,27 @@ pub struct Diagnostics {
     pub oauth_path: PathBuf,
     pub connections: Vec<(ProviderKind, bool)>,
     pub chrome: Option<PathBuf>,
-    pub lines: String,
 }
-pub async fn diagnostics(
-    path: PathBuf,
-    file: &'static str,
-    limit: usize,
-) -> AppResult<Diagnostics> {
+
+pub async fn log_tail(path: PathBuf, file: &'static str, limit: usize) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || {
+        Ok(telemetry::read_log_tail(&path.join("logs"), file, limit)?.join("\n"))
+    })
+    .await
+    .map_err(|_| AppError::Telemetry("Cannot read logs".into()))?
+}
+
+pub async fn diagnostics(path: PathBuf) -> AppResult<Diagnostics> {
     let oauth_path = providers::oauth::config_path(&path);
     let mut connections = providers::oauth::configured(&path).await;
     for kind in [ProviderKind::Gemini, ProviderKind::ClaudeDesktop] {
         connections.push((kind, providers::subscription::installed(&path, kind).await));
     }
     tokio::task::spawn_blocking(move || {
-        let lines = telemetry::read_log_tail(&path.join("logs"), file, limit)?.join("\n");
         Ok(Diagnostics {
             oauth_path,
             connections,
             chrome: ChromeDiscovery::find().ok(),
-            lines,
         })
     })
     .await

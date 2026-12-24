@@ -102,12 +102,21 @@ pub fn destination(d: &Data, chat: ChatId, value: &str) -> AppResult<Option<Tran
     }))
 }
 
-pub fn binding(id: ChatId, key: KeyPress) -> Option<Binding<Msg>> {
+pub fn binding(id: ChatId, shortcut: SendShortcut, key: KeyPress) -> Option<Binding<Msg>> {
     if key.status != Status::Focused {
         return None;
     }
     match key.key.as_ref() {
-        Key::Named(Named::Enter) if !key.modifiers.shift() => Some(Binding::Custom(Msg::Send(id))),
+        Key::Named(Named::Enter) => {
+            let send = !key.modifiers.shift()
+                && !key.modifiers.alt()
+                && (shortcut == SendShortcut::Enter || key.modifiers.control());
+            Some(if send {
+                Binding::Custom(Msg::Send(id))
+            } else {
+                Binding::Enter
+            })
+        }
         Key::Character("v") if key.modifiers.command() && !key.modifiers.alt() => {
             Some(Binding::Custom(Msg::ReadPaste(id)))
         }
@@ -133,6 +142,14 @@ pub fn shortcut(event: iced::Event, palette_open: bool) -> Option<Msg> {
         } else {
             Msg::SearchChats(None)
         });
+    }
+    if !palette_open
+        && physical_key == Physical::Code(Code::Comma)
+        && (modifiers.control() || modifiers.command())
+        && !modifiers.alt()
+        && !modifiers.shift()
+    {
+        return Some(Msg::Tab(Tab::Settings));
     }
     if modifiers.command() && !modifiers.alt() && !modifiers.shift() {
         let Physical::Code(code) = physical_key else {
@@ -186,9 +203,10 @@ mod tests {
     #[test]
     fn enter_sends_only_from_focused_chat_and_shift_enter_inserts_a_line() {
         let id = ChatId(uuid::Uuid::from_u128(71));
-        let enter = |status, modifiers| {
+        let key = |shortcut, status, modifiers| {
             binding(
                 id,
+                shortcut,
                 KeyPress {
                     key: Key::Named(Named::Enter),
                     modifiers,
@@ -198,6 +216,20 @@ mod tests {
             )
         };
         use keyboard::Modifiers;
+        let enter = |status, mods| key(SendShortcut::Enter, status, mods);
+        for mods in [
+            Modifiers::empty(),
+            Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ] {
+            assert!(matches!(
+                key(SendShortcut::CtrlEnter, Status::Focused, mods),
+                Some(Binding::Enter)
+            ));
+        }
+        assert!(
+            matches!(key(SendShortcut::CtrlEnter,Status::Focused,Modifiers::CTRL), Some(Binding::Custom(Msg::Send(chat))) if chat==id)
+        );
         assert!(enter(Status::Active, Modifiers::empty()).is_none());
         assert!(
             matches!(enter(Status::Focused,Modifiers::empty()), Some(Binding::Custom(Msg::Send(chat))) if chat==id)

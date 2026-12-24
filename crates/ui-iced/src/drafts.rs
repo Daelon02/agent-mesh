@@ -268,6 +268,7 @@ impl App {
             return task;
         };
         if self.autosave.writing.is_some()
+            || self.settings.writing()
             || !self.busy_composers.is_empty()
             || self.attachments.drafts.values().any(|d| d.loading > 0)
         {

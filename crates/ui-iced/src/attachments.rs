@@ -257,10 +257,10 @@ pub enum Source {
 }
 
 impl Source {
-    async fn read(self) -> AppResult<Vec<Attachment>> {
+    async fn read(self, lang: UiLanguage) -> AppResult<Vec<Attachment>> {
         let paths = match self {
             Self::Picker => rfd::AsyncFileDialog::new()
-                .set_title("Attach images, documents or text files")
+                .set_title(lang.tr("Attach images, documents or text files"))
                 .pick_files()
                 .await
                 .unwrap_or_default()
@@ -347,6 +347,7 @@ impl App {
     }
 
     pub fn attach(&mut self, input: Input) -> Task<Msg> {
+        let lang = self.language();
         use Input::*;
         match input {
             Over(id) => self.attachments.hovered = Some(id),
@@ -372,7 +373,7 @@ impl App {
                 }
                 draft.loading += 1;
                 return Task::perform(
-                    async move { source.read().await.map_err(error) },
+                    async move { source.read(lang).await.map_err(error) },
                     move |result| Msg::Attach(Loaded(id, result)),
                 );
             }

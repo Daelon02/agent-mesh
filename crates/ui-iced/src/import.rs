@@ -70,7 +70,7 @@ impl Picker {
     }
 }
 
-async fn load(source: Source, local: bool) -> AppResult<Option<Arc<Archive>>> {
+async fn load(lang: UiLanguage, source: Source, local: bool) -> AppResult<Option<Arc<Archive>>> {
     if local {
         return Archive::local_antigravity().await.map(Arc::new).map(Some);
     }
@@ -80,7 +80,7 @@ async fn load(source: Source, local: bool) -> AppResult<Option<Arc<Archive>>> {
         &["zip", "json"]
     };
     let Some(files) = rfd::AsyncFileDialog::new()
-        .set_title("Choose conversation history")
+        .set_title(lang.tr("Choose conversation history"))
         .add_filter(source.label(), extensions)
         .pick_files()
         .await
@@ -99,6 +99,7 @@ async fn load(source: Source, local: bool) -> AppResult<Option<Arc<Archive>>> {
 
 impl App {
     pub fn import_update(&mut self, input: Input) -> Task<Msg> {
+        let lang = self.language();
         use Input::*;
         if let Open(id) = input {
             if let Some(a) = self.feed.data.agent(id) {
@@ -119,7 +120,7 @@ impl App {
                 p.phase = Phase::Reading;
                 p.error = None;
                 return Task::perform(
-                    async move { load(source, local).await.map_err(error) },
+                    async move { load(lang, source, local).await.map_err(error) },
                     move |r| Msg::Import(Loaded(key, r)),
                 );
             }
@@ -178,8 +179,10 @@ impl App {
                 let agent = p.agent;
                 self.picker = None;
                 self.notice = Some((
-                    format!(
+                    localized!(
+                        lang,
                         "Imported {} · Already in this agent {} · Original conversations unchanged",
+                        "Імпортовано {} · Уже в агента {} · Оригінали розмов без змін",
                         result.created.len(),
                         result.existing
                     ),

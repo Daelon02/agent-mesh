@@ -1,0 +1,111 @@
+use crate::{AppError, AppResult, EdgeMode};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiLanguage {
+    #[default]
+    English,
+    Ukrainian,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendShortcut {
+    #[default]
+    Enter,
+    CtrlEnter,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    GraphiteTeal,
+    ObsidianAmber,
+    MinimalMono,
+    Nord,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FontScale {
+    Compact,
+    #[default]
+    Default,
+    Large,
+}
+
+/// Only non-credential preferences belong here. Instructions go to every agent.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppSettings {
+    pub ui_language: UiLanguage,
+    pub send_shortcut: SendShortcut,
+    pub theme_preset: ThemePreset,
+    pub ui_font_scale: FontScale,
+    pub default_edge_mode: EdgeMode,
+    pub global_instructions: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            ui_language: UiLanguage::default(),
+            send_shortcut: SendShortcut::default(),
+            theme_preset: ThemePreset::default(),
+            ui_font_scale: FontScale::default(),
+            default_edge_mode: EdgeMode::Manual,
+            global_instructions: String::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn validate(&self) -> AppResult<()> {
+        if matches!(self.default_edge_mode, EdgeMode::Auto { max_hops: 0 }) {
+            return Err(AppError::Validation("Max hops must be 1–255".into()));
+        }
+        let instructions = self.global_instructions.to_ascii_lowercase();
+        if instructions.contains('\0') {
+            return Err(AppError::Validation(
+                "Instructions contain invalid characters.".into(),
+            ));
+        }
+        // Reject recognizable credentials even when pasted into a rules file.
+        let sensitive = [
+            "bearer ",
+            "-----begin private key",
+            "-----begin rsa private key",
+            "sk-proj-",
+            "sk-ant-",
+            "ghp_",
+            "github_pat_",
+            "ya29.",
+        ];
+        let assignments = [
+            "api_key",
+            "api-key",
+            "apikey",
+            "client_secret",
+            "access_token",
+            "refresh_token",
+            "password",
+            "authorization",
+            "cookie",
+            "token",
+        ];
+        let compact: String = instructions
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+            .collect();
+        if sensitive.iter().any(|s| instructions.contains(s))
+            || assignments.iter().any(|key| {
+                compact
+                    .match_indices(key)
+                    .any(|(i, _)| compact[i + key.len()..].starts_with([':', '=']))
+            })
+        {
+            return Err(AppError::Validation(
+                "Remove credentials from global instructions before saving.".into(),
+            ));
+        }
+        Ok(())
+    }
+}

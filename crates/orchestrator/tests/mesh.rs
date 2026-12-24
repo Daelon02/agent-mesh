@@ -781,3 +781,32 @@ async fn fork_preserves_prefix_and_starts_a_separate_provider_thread() -> AppRes
     assert_eq!(e.list_messages(mesh.chat).await?, original);
     Ok(())
 }
+
+#[tokio::test]
+async fn global_instructions_precede_agent_prompt_for_direct_and_forwarded_requests(
+) -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let settings = AppSettings {
+        global_instructions: "Use metric units.".into(),
+        ..Default::default()
+    };
+    e.save_settings(&settings).await?;
+    e.create_edge(A, B, AUTO, None).await?;
+    mesh.send("Plan").await?;
+    e.wait_idle().await;
+    e.save_settings(&AppSettings::default()).await?;
+    mesh.send("Again").await?;
+    e.wait_idle().await;
+    let calls = mesh.probe.calls.lock().await;
+    assert_eq!(calls.len(), 4);
+    for call in &calls[..2] {
+        assert_eq!(
+            call.system.as_deref(),
+            Some("Use metric units.\n\ninstruction")
+        );
+    }
+    assert_eq!(calls[2].system.as_deref(), Some("instruction"));
+    assert_eq!(e.get_agent(A).await?.system_prompt, "instruction");
+    Ok(())
+}

@@ -19,6 +19,7 @@ pub enum Dialog {
 pub struct Form {
     pub dialog: Dialog,
     pub name: String,
+    pub project: Option<WorkspaceId>,
     pub group: ChatGroup,
     pub provider: ProviderKind,
     pub channel: AuthChannel,
@@ -30,6 +31,7 @@ impl Form {
         let mut form = Self {
             dialog: dialog.clone(),
             name: String::new(),
+            project: data.selection.project,
             group: ChatGroup::Automatic,
             provider: ProviderKind::Antigravity,
             channel: AuthChannel::LocalDesktop,
@@ -45,6 +47,7 @@ impl Form {
             Dialog::Agent(Some(id)) => {
                 if let Some(a) = data.agent(id) {
                     form.name = a.name.to_owned();
+                    form.project = Some(a.workspace_id);
                     form.provider = a.provider_kind;
                     form.system = iced::widget::text_editor::Content::with_text(&a.system_prompt);
                     form.channel = a.auth_mode.channel();
@@ -102,7 +105,7 @@ impl Form {
             Dialog::DiscardDrafts(_, ref ids) => Ok(Action::DiscardDrafts(Arc::clone(ids))),
             Dialog::Remove(entity) => Ok(Action::Delete(entity)),
             Dialog::Agent(id) => {
-                let workspace_id = s
+                let workspace_id = self
                     .project
                     .ok_or_else(|| AppError::NotFound("project".into()))?;
                 let session = SessionState::Disconnected;
@@ -237,6 +240,7 @@ pub enum ForkMode {
 pub enum Effect {
     Reload,
     Notice(String),
+    HealthChecked(AgentId, &'static str),
     Select(Selection),
     Sent(ChatId, String, Option<ChatId>),
     DraftsDiscarded,
@@ -245,7 +249,12 @@ pub enum Effect {
 }
 
 impl Action {
-    pub async fn run(self, e: MeshOrchestrator, path: PathBuf) -> AppResult<Effect> {
+    pub async fn run(
+        self,
+        e: MeshOrchestrator,
+        path: PathBuf,
+        lang: UiLanguage,
+    ) -> AppResult<Effect> {
         use Action::*;
         match self {
             RenameGroup(key, name) => e.rename_group(&key, &name).await?,
@@ -316,8 +325,10 @@ impl Action {
             },
             Change(id, change) => e.change_chat(id, change).await?,
             Models(id) => {
-                return Ok(Effect::Notice(format!(
+                return Ok(Effect::Notice(localized!(
+                    lang,
                     "{} models loaded",
+                    "Завантажено моделей: {}",
                     e.refresh_models(id).await?.len()
                 )))
             }
@@ -329,21 +340,22 @@ impl Action {
                     AuthChannel::OAuth | AuthChannel::Subscription
                 ) {
                     let list = e.refresh_models(id).await.map_err(|err| {
-                        AppError::Provider(format!(
-                            "Signed in, but loading models failed. Try Refresh Models. {}",
+                        AppError::Provider(localized!(lang, "Signed in, but loading models failed. Try Refresh Models. {}", "Вхід виконано, але моделі не завантажено. Натисніть «Оновити моделі». {}",
                             error(err)
                         ))
                     })?;
                     if agent.provider_kind == ProviderKind::ClaudeDesktop {
-                        return Ok(Effect::Notice(format!("{} signed in · {} models · Turn off Usage credits in Claude to stop at your plan limit.",agent.name,list.len())));
+                        return Ok(Effect::Notice(localized!(lang, "{} signed in · {} models · Turn off Usage credits in Claude to stop at your plan limit.", "{} · Вхід виконано · Моделей: {} · Вимкніть Usage credits у Claude, щоб не перевищувати ліміт плану.",agent.name,list.len())));
                     }
                     if list.is_empty() {
                         return Ok(Effect::Notice(
                             "Signed in · No models available for this account.".into(),
                         ));
                     }
-                    return Ok(Effect::Notice(format!(
+                    return Ok(Effect::Notice(localized!(
+                        lang,
                         "{} signed in · {} models available",
+                        "{} · Вхід виконано · Доступно моделей: {}",
                         agent.name,
                         list.len()
                     )));
@@ -368,10 +380,7 @@ impl Action {
                     ProviderHealth::AwaitingManualLogin => "Sign-in required",
                     ProviderHealth::Unavailable => "Unavailable",
                 };
-                return Ok(Effect::Notice(format!(
-                    "{} · {health}",
-                    e.get_agent(id).await?.name
-                )));
+                return Ok(Effect::HealthChecked(id, health));
             }
             Send(id, prompt, files) => {
                 e.send_with_attachments(id, &prompt, files).await?;

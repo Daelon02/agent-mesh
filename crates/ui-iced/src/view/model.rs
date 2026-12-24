@@ -12,6 +12,7 @@ const PLACEHOLDER: &str = "Select model";
 const HANDLE_SPACE: f32 = FONT_SIZE as f32 + 3. * PAD;
 
 pub(super) fn picker(
+    lang: UiLanguage,
     id: ChatId,
     choices: Vec<Choice<Option<ModelId>>>,
     model: Option<&ModelId>,
@@ -20,9 +21,12 @@ pub(super) fn picker(
         .iter()
         .find(|choice| choice.0.as_ref() == model)
         .cloned();
-    let label = current.as_ref().map_or(PLACEHOLDER, |c| &c.1).to_owned();
+    let label = current
+        .as_ref()
+        .map_or(lang.tr(PLACEHOLDER), |c| &c.1)
+        .to_owned();
     let list = pick_list(choices, current, move |choice| Msg::SetModel(id, choice.0))
-        .placeholder(PLACEHOLDER)
+        .placeholder(lang.tr(PLACEHOLDER))
         // Paint the measured, single-line label separately so long names cannot
         // wrap over the arrow or the composer in Split View.
         .style(|theme, status| iced::widget::pick_list::Style {
@@ -192,7 +196,12 @@ mod tests {
                 .iter()
                 .map(|&name| Choice(Some(ModelId(name.into())), name.into()))
                 .collect();
-            let picker = picker(id, choices, Some(&ModelId(selected.into())));
+            let picker = picker(
+                UiLanguage::English,
+                id,
+                choices,
+                Some(&ModelId(selected.into())),
+            );
             let mut tree = Tree::new(&picker);
             let node = picker.as_widget().layout(
                 &mut tree,
