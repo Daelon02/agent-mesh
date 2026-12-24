@@ -1777,3 +1777,270 @@ async fn code_copy_writes_only_the_clicked_block_to_the_clipboard_task() -> AppR
     );
     Ok(())
 }
+
+fn keystroke(key: iced::keyboard::Key, code: iced::keyboard::key::Code, ctrl: bool) -> iced::Event {
+    use iced::keyboard::{self, Modifiers};
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: keyboard::key::Physical::Code(code),
+        modifiers: if ctrl {
+            Modifiers::COMMAND
+        } else {
+            Modifiers::empty()
+        },
+        location: keyboard::Location::Standard,
+        text: None,
+    })
+}
+
+#[test]
+fn physical_shortcuts_are_layout_independent_and_palette_owns_navigation() {
+    use iced::keyboard::{key::Code, Key};
+    let ctrl =
+        |code, open| composer::shortcut(keystroke(Key::Character("л".into()), code, true), open);
+    assert!(matches!(
+        ctrl(Code::KeyK, false),
+        Some(Msg::Palette(palette::Input::Toggle))
+    ));
+    assert!(matches!(
+        ctrl(Code::KeyK, true),
+        Some(Msg::Palette(palette::Input::Toggle))
+    ));
+    assert!(matches!(ctrl(Code::KeyF, false), Some(Msg::FindChats)));
+    assert!(matches!(
+        ctrl(Code::KeyN, false),
+        Some(Msg::Command(palette::Command::NewChat))
+    ));
+    assert!(matches!(
+        ctrl(Code::Backslash, false),
+        Some(Msg::Command(palette::Command::Split))
+    ));
+    for (code, tab) in [
+        (Code::Digit1, Tab::Chats),
+        (Code::Digit2, Tab::Inbox),
+        (Code::Digit3, Tab::Graph),
+        (Code::Digit4, Tab::Logs),
+    ] {
+        assert!(matches!(ctrl(code,false),Some(Msg::Tab(t)) if tab == t));
+        assert!(ctrl(code, true).is_none());
+    }
+}
+
+#[tokio::test]
+async fn command_palette_search_keys_and_modal_dismissal() -> AppResult<()> {
+    use iced::keyboard::{
+        key::{Code, Named},
+        Key,
+    };
+    use palette::{Command, Input};
+    let (engine, mut s) = fixture().await?;
+    s.split = None;
+    engine
+        .change_chat(PEER, ChatChange::Model(Some(ModelId("GPT-5".into()))))
+        .await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&engine, s).await?))));
+    let key = |named, code| {
+        composer::shortcut(keystroke(Key::Named(named), code, false), true)
+            .ok_or_else(|| AppError::NotFound("palette shortcut".into()))
+    };
+    let _ = app.update(Msg::Palette(Input::Toggle));
+    capture(&app, 1320, 840, "palette")?;
+    let _ = app.update(key(Named::ArrowUp, Code::ArrowUp)?);
+    assert!(app
+        .palette
+        .as_ref()
+        .is_some_and(|p| p.selected + 1 == p.items.len() && p.start() > 0));
+    let _ = app.update(key(Named::ArrowDown, Code::ArrowDown)?);
+    assert!(app.palette.as_ref().is_some_and(|p| p.selected == 0));
+    for (query, command) in [
+        ("refresh", Command::Refresh),
+        ("launch", Command::Chat(CHAT)),
+        ("Reviewer", Command::Agent(B)),
+        ("Editor", Command::Agent(C)),
+        ("gpt-5", Command::Chat(PEER)),
+        ("ChatGPT", Command::Chat(PEER)),
+        ("notes review", Command::Chat(PEER)),
+    ] {
+        let _ = app.update(Msg::Palette(Input::Search(query.into())));
+        assert!(app
+            .palette
+            .as_ref()
+            .is_some_and(|p| p.items.iter().any(|item| item.command == command)));
+    }
+    let _ = app.update(Msg::Palette(Input::Search("Publishing".into())));
+    assert!(app.palette.as_ref().is_some_and(|p| p
+        .items
+        .iter()
+        .any(|i| matches!(i.command, Command::Project(_)))));
+    let _ = app.update(Msg::Palette(Input::Search("no such title".into())));
+    let _ = app.update(key(Named::Enter, Code::Enter)?);
+    render(&app, 1060, 690)?;
+    let _ = app.update(key(Named::Escape, Code::Escape)?);
+    assert!(app.palette.is_none());
+    let _ = app.update(Msg::Palette(Input::Toggle));
+    let outside = Point::new(20., 95.);
+    assert!(matches!(
+        gesture(&app, outside, outside).as_slice(),
+        [Msg::Palette(Input::Close)]
+    ));
+    let _ = app.update(Msg::Palette(Input::Search("Re".into())));
+    capture(&app, 1320, 840, "search")?;
+    let _ = app.update(Msg::Palette(Input::Search("Reviewer GPT-5".into())));
+    let _ = app.update(key(Named::Enter, Code::Enter)?);
+    assert!(app.palette.is_none());
+    assert_eq!(app.selection.chat, Some(PEER));
+    assert_eq!(app.selection.agent, Some(B));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unread_is_per_chat_and_only_visible_panes_are_read() -> AppResult<()> {
+    let (engine, mut s) = fixture().await?;
+    s.split = None;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&engine, s).await?))));
+    let finish = |chat_id| {
+        Msg::Event(Some(Event::RunStateChanged {
+            run_id: RUN,
+            agent_id: if chat_id == CHAT { A } else { B },
+            chat_id,
+            state: RunState::Completed,
+        }))
+    };
+    let _ = app.update(finish(CHAT));
+    assert!(app.mission.unread.is_empty());
+    let _ = app.update(finish(PEER));
+    let _ = app.update(finish(PEER));
+    assert_eq!(app.mission.unread.len(), 1);
+    let _ = app.update(Msg::Command(palette::Command::Split));
+    assert_eq!(app.selection.split, Some(PEER));
+    let _ = app.update(finish(PEER));
+    assert!(app.mission.unread.is_empty());
+    let _ = app.update(Msg::Tab(Tab::Graph));
+    let _ = app.update(Msg::Event(Some(Event::MessageCommitted {
+        run_id: RUN,
+        message: Arc::new(message(101, CHAT, "Ready")),
+    })));
+    assert!(app.mission.unread.contains_key(&CHAT));
+    let _ = app.update(Msg::ChooseChat(CHAT));
+    assert!(app.mission.unread.is_empty());
+    let _ = app.update(Msg::Tab(Tab::Inbox));
+    let _ = app.update(finish(CHAT));
+    assert!(app.mission.unread.is_empty());
+    let _ = app.update(finish(PEER));
+    assert!(app.mission.unread.contains_key(&PEER));
+    let _ = app.update(Msg::ChooseChat(PEER));
+    assert!(app.mission.unread.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mission_filters_badge_and_offscreen_approval_preview() -> AppResult<()> {
+    use mission::Filter::*;
+    let (engine, mut s) = fixture().await?;
+    let other = engine.create_chat(C, "Editorial calendar").await?;
+    let failed = engine.create_chat(A, "Audience research").await?;
+    let project = engine.create_chat(B, "Pricing analysis").await?;
+    let mut edge = engine
+        .graph_snapshot(GraphScope::AllProjects)
+        .await?
+        .edges
+        .into_iter()
+        .find(|e| e.source_agent_id == A)
+        .ok_or_else(|| AppError::NotFound("edge".into()))?;
+    edge.mode = EdgeMode::RequireApproval;
+    engine.update_edge(edge).await?;
+    let text = "Start with a small customer cohort. Track weekly retention and time to first value. After two weeks, invite participants to share feedback on the pilot. Збери пропозиції команди." ;
+    engine.send_user_message(CHAT, text).await?;
+    engine.wait_idle().await;
+    s.split = None;
+    s.chat = Some(PEER);
+    s.agent = Some(B);
+    let data = Data::load(&engine, s).await?;
+    assert!(!data.history.contains_key(&CHAT));
+    let excerpt = data
+        .graph
+        .approval_previews
+        .values()
+        .next()
+        .ok_or_else(|| AppError::NotFound("preview".into()))?;
+    assert_eq!(excerpt.chars().count(), 160);
+    assert!(excerpt.ends_with('…'));
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine);
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(data))));
+    let _ = app.update(Msg::Tab(Tab::Inbox));
+    let _ = app.update(Msg::Event(Some(Event::RunStateChanged {
+        agent_id: A,
+        chat_id: failed.id,
+        run_id: RunId(Uuid::from_u128(8)),
+        state: RunState::Failed {
+            message: "The connection timed out. Try again.".into(),
+        },
+    })));
+    let _ = app.update(Msg::CloseNotice);
+    let _ = app.update(Msg::Event(Some(Event::MessageCommitted {
+        run_id: RunId(Uuid::from_u128(9)),
+        message: Arc::new(message(
+            68,
+            other.id,
+            "The first draft is ready. It includes three launch posts and two follow-up emails.",
+        )),
+    })));
+    let _ = app.update(Msg::Event(Some(Event::RunStateChanged {
+        agent_id: B,
+        chat_id: project.id,
+        run_id: RUN,
+        state: RunState::Streaming,
+    })));
+    let _ = app.update(Msg::Event(Some(Event::RunProgress {
+        run_id: RUN,
+        chat_id: project.id,
+        stage: providers::ReplyStage::Searching,
+    })));
+    for (filter, count) in [(Approvals, 1), (Running, 1), (Unread, 2), (All, 4)] {
+        let _ = app.update(Msg::Filter(filter));
+        assert_eq!(
+            app.mission.count(&app.feed.data.graph, app.mission.filter),
+            count
+        );
+        for kind in [Approvals, Running, Unread] {
+            assert_eq!(
+                app.mission.filter.includes(kind),
+                filter == All || filter == kind
+            );
+        }
+        render(&app, 1060, 690)?;
+    }
+    capture(&app, 1320, 840, "mission")?;
+    let click = |x, y| {
+        let at = Point::new(x, y);
+        gesture(&app, at, at)
+    };
+    assert!(matches!(
+        click(200., 285.).as_slice(),
+        [Msg::Run(Action::Approve(..))]
+    ));
+    assert!(matches!(
+        click(270., 285.).as_slice(),
+        [Msg::Run(Action::Reject(..))]
+    ));
+    assert!(matches!(
+        click(880., 285.).as_slice(),
+        [Msg::ChooseChat(CHAT)]
+    ));
+    assert!(
+        matches!(click(912.,360.).as_slice(),[Msg::Run(Action::Cancel(id))] if *id == project.id)
+    );
+    assert!(matches!(click(410.,475.).as_slice(),[Msg::ChooseChat(id)] if *id==other.id));
+    let _ = app.update(Msg::Tab(Tab::Graph));
+    let _ = app.update(Msg::GraphPanel(mission::Panel::Activity));
+    capture(&app, 1320, 840, "graph-activity")?;
+    let _ = app.update(Msg::Tab(Tab::Chats));
+    capture(&app, 1320, 840, "unread")?;
+    Ok(())
+}

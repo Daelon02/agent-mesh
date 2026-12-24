@@ -43,7 +43,11 @@ pub fn render_forwarded_prompt(
 
 impl State {
     pub(super) fn approvals(&self) -> Vec<PendingApproval> {
-        let mut approvals: Vec<_> = self.pending.values().copied().collect();
+        let mut approvals: Vec<_> = self
+            .pending
+            .values()
+            .map(|(approval, _)| *approval)
+            .collect();
         approvals.sort_unstable_by_key(|p| (p.source_message_id.0, p.edge_id.0));
         approvals
     }
@@ -55,7 +59,7 @@ impl MeshOrchestrator {
     }
 
     pub(super) fn invalidate(&self, state: &mut State, matches: impl Fn(&PendingApproval) -> bool) {
-        state.pending.retain(|_, approval| {
+        state.pending.retain(|_, (approval, _)| {
             if !matches(approval) {
                 return true;
             }
@@ -73,7 +77,7 @@ impl MeshOrchestrator {
         edge_id: EdgeId,
     ) -> AppResult<()> {
         let mut state = self.state.lock().await;
-        let approval = state
+        let (approval, _) = state
             .pending
             .remove(&(source_message_id, edge_id))
             .ok_or_else(|| AppError::NotFound("pending approval".into()))?;
@@ -92,7 +96,7 @@ impl MeshOrchestrator {
     ) -> AppResult<Option<RunId>> {
         let mut state = self.state.lock().await;
         let key = (source_message_id, edge_id);
-        let Some(approval) = state.pending.get(&key).copied() else {
+        let Some(approval) = state.pending.get(&key).map(|(approval, _)| *approval) else {
             if self
                 .repo
                 .delivery_exists(source_message_id, edge_id)
@@ -148,10 +152,11 @@ impl MeshOrchestrator {
         &self,
         state: &mut State,
         source_agent_id: AgentId,
-        source_chat_id: ChatId,
-        source_message_id: MessageId,
+        message: &core_domain::ChatMessage,
         hop: u8,
     ) -> Vec<AgentEdge> {
+        let source_message_id = message.id;
+        let mut preview = None;
         let Ok(edges) = self.repo.list_outgoing_edges(source_agent_id).await else {
             self.routing_failed(source_message_id, None);
             return Vec::new();
@@ -164,12 +169,23 @@ impl MeshOrchestrator {
                     let approval = PendingApproval {
                         source_message_id,
                         edge_id: edge.id,
-                        source_chat_id,
+                        source_chat_id: message.chat_id,
                         source_agent_id,
                         target_agent_id: edge.target_agent_id,
                         hop,
                     };
-                    state.pending.insert((source_message_id, edge.id), approval);
+                    // Share a bounded excerpt across fan-out edges, even for off-screen chats.
+                    let excerpt = preview.get_or_insert_with(|| {
+                        let mut chars = message.content.chars();
+                        let mut text: String = chars.by_ref().take(159).collect();
+                        if let Some(last) = chars.next() {
+                            text.push(if chars.next().is_some() { '…' } else { last });
+                        }
+                        std::sync::Arc::<str>::from(text)
+                    });
+                    state
+                        .pending
+                        .insert((source_message_id, edge.id), (approval, excerpt.clone()));
                     self.emit(Event::PendingApprovalCreated { approval });
                 }
                 EdgeMode::Auto { .. } if edge.mode.allows_auto_delivery(hop) => {

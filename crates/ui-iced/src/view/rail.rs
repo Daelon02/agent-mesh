@@ -273,7 +273,13 @@ fn options(id: ChatId, slot: &'static str) -> Ui<'static> {
     .width(drag::OPTIONS_WIDTH)
     .into()
 }
-fn chat_row(data: &Data, i: usize, pinned: bool, slot: &'static str) -> Ui<'static> {
+fn chat_row(
+    mission: &mission::Mission,
+    data: &Data,
+    i: usize,
+    pinned: bool,
+    slot: &'static str,
+) -> Ui<'static> {
     let indent = if slot == "group" { 15 } else { 0 };
     let c = &data.chats[i];
     let selected = data.selection.chat == Some(c.id);
@@ -301,6 +307,13 @@ fn chat_row(data: &Data, i: usize, pinned: bool, slot: &'static str) -> Ui<'stat
                 .width(Fill)
                 .shaping(iced::widget::text::Shaping::Advanced),
         );
+    if let Some((_, outcome)) = mission.unread.get(&c.id) {
+        let color = match outcome {
+            mission::Outcome::Completed(_) => ACCENT,
+            mission::Outcome::Failed(_) => RED,
+        };
+        label = label.push(inbox::dot(color));
+    }
     let open = button(label)
         .padding([7, 9])
         .width(Fill)
@@ -370,40 +383,30 @@ impl App {
                 Choice(a.id, label)
             })
             .collect();
-        let new = if s.project.is_none() {
-            Dialog::Project
-        } else if s.agent.is_none() {
-            Dialog::Agent(None)
-        } else {
-            Dialog::Chat(None)
-        };
         let new_chat = button(
             row![icon(Icon::Plus, TEXT), title("New Chat", 14)]
                 .spacing(6)
                 .align_y(Center),
         )
         .padding([7, 9])
-        .on_press(Msg::Open(new))
+        .on_press(Msg::Command(palette::Command::NewChat))
         .style(|_, st| btn(PANEL, TEXT, st));
-        let search = button(
-            row![icon(Icon::Search, MUTED), text("Ctrl+K").size(12)]
-                .align_y(Center)
-                .spacing(6),
-        )
-        .padding([6, 11])
-        .style(|_, st| button::Style {
-            border: Border {
-                color: LINE,
-                width: 1.,
-                radius: 16.into(),
-            },
-            ..btn(Color::TRANSPARENT, MUTED, st)
-        })
-        .on_press(Msg::FindChats);
+        let commands = button(text("Ctrl+K").size(12))
+            .padding([6, 11])
+            .style(|_, st| button::Style {
+                border: Border {
+                    color: LINE,
+                    width: 1.,
+                    radius: 16.into(),
+                },
+                ..btn(Color::TRANSPARENT, MUTED, st)
+            })
+            .on_press(Msg::Palette(palette::Input::Toggle));
         let mut header = column![row![
             new_chat,
             horizontal_space(),
-            tip(search.into(), "Search all chats")
+            icon_button(Icon::Search, "Search chats · Ctrl+F", Msg::FindChats),
+            tip(commands.into(), "Command palette")
         ]
         .align_y(Center)]
         .spacing(7);
@@ -456,7 +459,10 @@ impl App {
                 .any(|s| s.to_lowercase().contains(&q))
                 {
                     count += 1;
-                    list = list.push(Row::Plain, chat_row(d, i, d.prefs[&c.id].pinned, "search"));
+                    list = list.push(
+                        Row::Plain,
+                        chat_row(&self.mission, d, i, d.prefs[&c.id].pinned, "search"),
+                    );
                 }
             }
             if count == 0 {
@@ -470,7 +476,10 @@ impl App {
                     }
                     list = list.push(Row::Pinned, container(heading("Pinned")).width(Fill));
                     for &i in &d.pinned {
-                        list = list.push(Row::Pin(d.chats[i].id), chat_row(d, i, true, "pinned"));
+                        list = list.push(
+                            Row::Pin(d.chats[i].id),
+                            chat_row(&self.mission, d, i, true, "pinned"),
+                        );
                     }
                 } else {
                     list = list.push(
@@ -492,7 +501,7 @@ impl App {
                         .unwrap_or_else(|| {
                             group.rows.iter().any(|&i| Some(d.chats[i].id) == s.chat)
                         });
-                    let label = row![
+                    let mut label = row![
                         icon(if open { Icon::Down } else { Icon::Right }, DIM),
                         icon(Icon::Folder, if pinned || open { ACCENT } else { LABEL }),
                         text(short(&group.name, 18))
@@ -503,6 +512,15 @@ impl App {
                     ]
                     .align_y(Center)
                     .spacing(6);
+                    if !open
+                        && !self.mission.unread.is_empty()
+                        && group
+                            .rows
+                            .iter()
+                            .any(|&i| self.mission.unread.contains_key(&d.chats[i].id))
+                    {
+                        label = label.push(inbox::dot(ACCENT));
+                    }
                     let mut header = row![button(label)
                         .padding([7, 7])
                         .width(Fill)
@@ -526,7 +544,7 @@ impl App {
                         for &i in &group.rows {
                             list = list.push(
                                 Row::Chat(d.chats[i].id, group.key.clone()),
-                                chat_row(d, i, false, "group"),
+                                chat_row(&self.mission, d, i, false, "group"),
                             );
                         }
                     }

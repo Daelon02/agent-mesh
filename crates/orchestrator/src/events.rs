@@ -41,6 +41,7 @@ pub struct GraphSnapshot {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<AgentEdge>,
     pub pending_approvals: Vec<PendingApproval>,
+    pub approval_previews: std::collections::HashMap<MessageId, Arc<str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

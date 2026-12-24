@@ -291,6 +291,13 @@ impl Data {
     pub fn active(&self, id: ChatId) -> bool {
         self.graph.runs.iter().any(|r| r.chat_id == id)
     }
+    pub fn latest_neighbor(&self, neighbors: &HashSet<AgentId>) -> Option<ChatId> {
+        self.chats
+            .iter()
+            .filter(|c| neighbors.contains(&c.agent_id))
+            .max_by_key(|c| (c.created_at, c.id.0))
+            .map(|c| c.id)
+    }
     pub fn neighbors(&self, agent: AgentId) -> HashSet<AgentId> {
         self.graph
             .edges
@@ -595,8 +602,16 @@ impl Feed {
                 run_id,
                 chat_id,
                 state: RunState::Streaming,
-                ..
+                agent_id,
             }) => {
+                if let Some(node) = self
+                    .data
+                    .agent_index
+                    .get(&agent_id)
+                    .and_then(|&i| graph.nodes.get_mut(i))
+                {
+                    node.state = RunState::Streaming;
+                }
                 self.drafts
                     .entry(run_id)
                     .or_insert_with(|| Draft::new(chat_id));

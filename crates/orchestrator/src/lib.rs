@@ -40,7 +40,7 @@ pub struct MeshOrchestrator {
 struct State {
     active: HashMap<ChatId, ActiveRun>,
     last: HashMap<AgentId, RunState>,
-    pending: HashMap<Delivery, PendingApproval>,
+    pending: HashMap<Delivery, (PendingApproval, Arc<str>)>,
     // Includes post-commit routing, so wait_idle cannot return between hops.
     workers: usize,
 }

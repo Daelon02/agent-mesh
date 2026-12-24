@@ -31,24 +31,67 @@ pub fn binding(id: ChatId, key: KeyPress) -> Option<Binding<Msg>> {
     }
 }
 
-pub fn shortcuts() -> Subscription<Msg> {
+pub fn shortcut(event: iced::Event, palette_open: bool) -> Option<Msg> {
+    use keyboard::key::{Code, Physical};
+    use palette::{Command, Input};
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if key == Key::Named(Named::Escape) {
+        return Some(if palette_open {
+            Msg::Palette(Input::Close)
+        } else {
+            Msg::SearchChats(None)
+        });
+    }
+    if modifiers.command() && !modifiers.alt() && !modifiers.shift() {
+        let Physical::Code(code) = physical_key else {
+            return None;
+        };
+        return Some(match code {
+            Code::KeyK => Msg::Palette(Input::Toggle),
+            _ if palette_open => return None,
+            Code::KeyN => Msg::Command(Command::NewChat),
+            Code::KeyF => Msg::FindChats,
+            Code::Backslash | Code::IntlBackslash => Msg::Command(Command::Split),
+            Code::Digit1 => Msg::Tab(Tab::Chats),
+            Code::Digit2 => Msg::Tab(Tab::Inbox),
+            Code::Digit3 => Msg::Tab(Tab::Graph),
+            Code::Digit4 => Msg::Tab(Tab::Logs),
+            _ => return None,
+        });
+    }
+    if !palette_open || !modifiers.is_empty() {
+        return None;
+    }
+    Some(Msg::Palette(match key {
+        Key::Named(Named::ArrowUp) => Input::Up,
+        Key::Named(Named::ArrowDown) => Input::Down,
+        Key::Named(Named::Enter) => Input::Enter,
+        _ => return None,
+    }))
+}
+
+pub fn shortcuts(palette_open: bool) -> Subscription<Msg> {
+    if palette_open {
+        iced::event::listen_with(|event, _, _| shortcut(event, true))
+    } else {
+        iced::event::listen_with(|event, _, _| shortcut(event, false))
+    }
+}
+
+pub fn escape() -> Subscription<Msg> {
     iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key,
-            physical_key,
-            modifiers,
-            ..
-        }) if modifiers.command()
-            && !modifiers.alt()
-            && (key.as_ref() == Key::Character("k")
-                || physical_key == keyboard::key::Physical::Code(keyboard::key::Code::KeyK)) =>
-        {
-            Some(Msg::FindChats)
-        }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             ..
-        }) => Some(Msg::SearchChats(None)),
+        }) => Some(Msg::Close),
         _ => None,
     })
 }

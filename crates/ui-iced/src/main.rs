@@ -6,6 +6,8 @@ mod data;
 mod graph;
 mod import;
 mod limits;
+mod mission;
+mod palette;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -88,6 +90,10 @@ enum Msg {
     ToggleSteps(MessageId),
     CopyCode(Arc<str>),
     FindChats,
+    Palette(palette::Input),
+    Command(palette::Command),
+    Filter(mission::Filter),
+    GraphPanel(mission::Panel),
     Attach(attachments::Input),
     Viewer(viewer::Input),
     Limits(limits::Input),
@@ -135,6 +141,8 @@ struct LoginAttempt {
 }
 struct App {
     nav: Navigation,
+    mission: mission::Mission,
+    palette: Option<palette::Palette>,
     path: PathBuf,
     engine: Option<MeshOrchestrator>,
     tab: Tab,
@@ -174,6 +182,8 @@ impl App {
     fn boot(path: PathBuf) -> (Self, Task<Msg>) {
         let app = Self {
             nav: Navigation::default(),
+            mission: Default::default(),
+            palette: None,
             path,
             engine: None,
             tab: Tab::Chats,
@@ -231,11 +241,7 @@ impl App {
             Subscription::batch([
                 events,
                 iced::event::listen_with(|event, _, _| match event {
-                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-                        ..
-                    })
-                    | iced::Event::Window(
+                    iced::Event::Window(
                         iced::window::Event::Unfocused | iced::window::Event::Resized(_),
                     ) => Some(Msg::Close),
                     _ => None,
@@ -248,15 +254,17 @@ impl App {
             Subscription::batch([events, view::limits::subscription()])
         } else if self.viewer.is_some() {
             Subscription::batch([events, viewer::subscription()])
+        } else if self.palette.is_some() {
+            Subscription::batch([events, composer::shortcuts(true)])
         } else if self.form.is_none() && self.picker.is_none() && self.agent_menu.is_none() {
-            let keys = composer::shortcuts();
+            let keys = composer::shortcuts(false);
             if self.tab == Tab::Chats {
                 Subscription::batch([events, iced::event::listen_with(attachments::event), keys])
             } else {
                 Subscription::batch([events, keys])
             }
         } else {
-            events
+            Subscription::batch([events, composer::escape()])
         };
         if let Some(interval) = self.feed.interval().filter(|_| self.tab == Tab::Chats) {
             Subscription::batch([events, iced::time::every(interval).map(|_| Msg::Tick)])
@@ -342,6 +350,12 @@ impl App {
         self.reload()
     }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.dispatch(msg);
+        self.mission.mark_visible(self.tab, self.selection);
+        task
+    }
+
+    fn dispatch(&mut self, msg: Msg) -> Task<Msg> {
         if matches!(
             msg,
             Msg::Run(_) | Msg::Open(_) | Msg::Close | Msg::Tab(_) | Msg::CancelLogin(_)
@@ -395,6 +409,12 @@ impl App {
                             }
                         }
                         let limits = self.sync_limits(&data);
+                        self.mission
+                            .unread
+                            .retain(|chat, _| data.chat(*chat).is_some());
+                        if let Some(menu) = &mut self.palette {
+                            menu.refresh(&data);
+                        }
                         self.selection = data.selection;
                         self.graph.sync(&data);
                         self.feed.replace(Arc::unwrap_or_clone(data));
@@ -441,6 +461,7 @@ impl App {
                     }
                     _ => {}
                 }
+                self.mission.observe(event.as_ref());
                 if self.feed.apply(event) {
                     return Task::batch([self.reload(), usage]);
                 }
@@ -524,6 +545,10 @@ impl App {
                     return self.select(s);
                 }
             }
+            Msg::Palette(input) => return self.palette_input(input),
+            Msg::Command(command) => return self.execute_command(command),
+            Msg::Filter(filter) => self.mission.filter = filter,
+            Msg::GraphPanel(panel) => self.mission.panel = panel,
             Msg::FindChats => {
                 self.tab = Tab::Chats;
                 self.nav.search.get_or_insert_with(String::new);
@@ -678,6 +703,7 @@ impl App {
                 self.form = Some(Form::new(d, &self.feed.data));
                 self.notice = None;
             }
+            Msg::Close if self.picker.is_some() => return self.import_update(import::Input::Close),
             Msg::Close => {
                 if !self.saving {
                     self.form = None;
@@ -710,7 +736,10 @@ impl App {
                     return self.run(Action::Position(id, p), false);
                 }
             }
-            Msg::EditEdge(id) => self.graph.edit(&self.feed.data, id),
+            Msg::EditEdge(id) => {
+                self.mission.panel = mission::Panel::Connections;
+                self.graph.edit(&self.feed.data, id);
+            }
             Msg::Source(a) => self.graph.editor.source = Some(a),
             Msg::Target(a) => self.graph.editor.target = Some(a),
             Msg::Mode(mode) => self.graph.editor.mode = mode,

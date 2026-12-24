@@ -42,7 +42,7 @@ fn nav(icon_kind: Icon, name: &str, selected: bool, action: Msg, count: usize) -
 impl App {
     pub(super) fn navigation(&self) -> Ui<'static> {
         let g = &self.feed.data.graph;
-        let count = g.pending_approvals.len() + g.runs.len();
+        let count = self.mission.count(g, mission::Filter::All);
         let route =
             |kind, label, tab, count| nav(kind, label, self.tab == tab, Msg::Tab(tab), count);
         let items = column![
@@ -118,75 +118,13 @@ impl App {
         approvals.into()
     }
 
-    pub(super) fn inbox(&self, d: &Data) -> Ui<'static> {
-        let mut queue = column![
-            title("Inbox", 24),
-            note("Live activity across all projects")
-        ]
-        .spacing(14);
-        if !d.graph.pending_approvals.is_empty() {
-            queue = queue
-                .push(section("Pending approval"))
-                .push(self.approvals(d));
-        }
-        if !d.graph.runs.is_empty() {
-            queue = queue.push(section("Active conversations"));
-            for run in &d.graph.runs {
-                let id = run.chat_id;
-                let label = d.chat(id).map_or_else(
-                    || "New conversation".to_owned(),
-                    |c| {
-                        format!(
-                            "{}  /  {}",
-                            short(d.name(c.agent_id), 20),
-                            short(&c.title, 48)
-                        )
-                    },
-                );
-                let stage = self
-                    .feed
-                    .drafts
-                    .get(&run.run_id)
-                    .map_or("Streaming", |draft| stage_name(draft.stage));
-                let card = row![
-                    badge(stage, ACCENT),
-                    link(label, Msg::ChooseChat(id)),
-                    horizontal_space(),
-                    icon_button(Icon::Stop, "Stop", Msg::Run(Action::Cancel(id)))
-                ]
-                .align_y(Center)
-                .spacing(10);
-                queue = queue.push(container(card).padding(10).style(|_| panel(PANEL)));
-            }
-        } else if d.graph.pending_approvals.is_empty() {
-            queue = queue.push(
-                container(note("No running chats or pending approvals."))
-                    .padding(20)
-                    .width(Fill)
-                    .style(|_| panel(PANEL)),
-            );
-        }
-        scrollable(
-            container(queue.width(Fill).max_width(800))
-                .padding(32)
-                .center_x(Fill),
-        )
-        .height(Fill)
-        .into()
-    }
-
     fn split_button(&self, d: &Data, id: AgentId) -> Ui<'static> {
         let neighbors = d.neighbors(id);
         let open = d.selection.split.is_some();
         let (msg, hint) = if open {
             (Msg::Split(None), "Single view")
-        } else if let Some(peer) = d
-            .chats
-            .iter()
-            .filter(|c| neighbors.contains(&c.agent_id))
-            .max_by_key(|c| (c.created_at, c.id.0))
-        {
-            (Msg::Split(Some(peer.id)), "Split view")
+        } else if let Some(peer) = d.latest_neighbor(&neighbors) {
+            (Msg::Split(Some(peer)), "Split view")
         } else if neighbors.is_empty() {
             (Msg::Tab(Tab::Graph), "Link agents to enable Split")
         } else {

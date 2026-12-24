@@ -229,16 +229,16 @@ impl MeshOrchestrator {
         if let Some(run) = finished {
             self.resume_queue(&mut state, job.chat.id, run.queue).await;
         }
-        if let Ok(message_id) = reply {
+        if let Ok(message) = reply {
             let auto = self
-                .routes(&mut state, job.agent.id, job.chat.id, message_id, job.hop)
+                .routes(&mut state, job.agent.id, &message, job.hop)
                 .await;
             drop(state);
-            self.dispatch_auto(message_id, auto, job.hop).await;
+            self.dispatch_auto(message.id, auto, job.hop).await;
         }
     }
 
-    async fn commit(&self, job: &Job, output: StreamOutput) -> AppResult<MessageId> {
+    async fn commit(&self, job: &Job, output: StreamOutput) -> AppResult<Arc<ChatMessage>> {
         self.emit(Event::RunProgress {
             chat_id: job.chat.id,
             run_id: job.run_id,
@@ -257,12 +257,12 @@ impl MeshOrchestrator {
         if !self.repo.insert_message(&message).await? {
             return Err(AppError::Storage("assistant reply was not inserted".into()));
         }
-        let id = message.id;
+        let message = Arc::new(message);
         self.emit(Event::MessageCommitted {
             run_id: job.run_id,
-            message: Arc::new(message),
+            message: Arc::clone(&message),
         });
-        Ok(id)
+        Ok(message)
     }
 
     async fn stream(&self, job: &mut Job) -> AppResult<StreamOutput> {

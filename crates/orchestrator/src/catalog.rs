@@ -626,6 +626,16 @@ impl MeshOrchestrator {
             workspaces,
             nodes,
             edges,
+            approval_previews: pending_approvals
+                .iter()
+                .filter_map(|p| {
+                    let id = p.source_message_id;
+                    state
+                        .pending
+                        .get(&(id, p.edge_id))
+                        .map(|(_, text)| (id, text.clone()))
+                })
+                .collect(),
             pending_approvals,
         })
     }

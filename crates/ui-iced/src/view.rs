@@ -1,6 +1,8 @@
 use super::*;
 mod backdrop;
+mod commands;
 pub(crate) mod drag;
+mod inbox;
 pub(crate) mod limits;
 mod markdown;
 mod model;
@@ -488,6 +490,9 @@ impl App {
             }
         };
         let base = row![self.navigation(), layout.push(body).height(Fill)].height(Fill);
+        if let Some(menu) = &self.palette {
+            return commands::overlay(menu, base);
+        }
         if let Some((id, anchor)) = self.agent_menu {
             if let Some(agent) = data.agent(id) {
                 return self.agent_popup(agent, anchor, base);
@@ -1410,6 +1415,29 @@ impl App {
                     .on_press(Msg::EditEdge(Some(edge.id))),
             );
         }
+        use mission::Panel;
+        let activity = self.mission.panel == Panel::Activity;
+        let count = self.mission.count(&d.graph, mission::Filter::All);
+        let switch = row![
+            tab(
+                "Connections",
+                Msg::GraphPanel(Panel::Connections),
+                !activity
+            ),
+            tab(
+                &format!("Inbox · {count}"),
+                Msg::GraphPanel(Panel::Activity),
+                activity
+            )
+        ]
+        .spacing(4);
+        let content: Ui<'_> = if activity {
+            self.activity_panel(d, true)
+        } else {
+            scrollable(container(side).width(Fill).padding(16))
+                .height(Fill)
+                .into()
+        };
         let board = graph::Board::new(d, g);
         let stage: Ui<'_> = if board.positions.is_empty() {
             empty(
@@ -1429,7 +1457,7 @@ impl App {
             container(toolbar).padding([12, 18]),
             row![
                 container(stage).width(Fill).height(Fill).clip(true),
-                container(scrollable(container(side).width(Fill).padding(16)))
+                container(column![container(switch).padding([10, 14]), content])
                     .width(310)
                     .height(Fill)
                     .style(|_| surface(SIDE, 0.))
