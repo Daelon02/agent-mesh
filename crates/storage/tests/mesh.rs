@@ -1,0 +1,401 @@
+mod common;
+
+use common::*;
+use core_domain::*;
+use storage::{MeshRepository, SqliteRepository};
+use uuid::Uuid;
+
+fn remote() -> RemoteNodeConfig {
+    RemoteNodeConfig {
+        id: NodeId(Uuid::from_u128(8)),
+        name: "Mac".into(),
+        ws_url: "wss://node.invalid/ws/v1".into(),
+        token_secret_key: "test-node-entry".into(),
+        platform: NodePlatform::MacOs,
+        created_at: NOW,
+    }
+}
+
+fn chat(agent_id: AgentId) -> ChatThread {
+    ChatThread {
+        id: ChatId(agent_id.0),
+        agent_id,
+        title: "Thread".into(),
+        external_thread_id: None,
+        created_at: NOW,
+    }
+}
+
+fn message(id: u128, agent: AgentId, origin: MessageOrigin) -> ChatMessage {
+    ChatMessage {
+        id: MessageId(Uuid::from_u128(id)),
+        chat_id: chat(agent).id,
+        role: MessageRole::Assistant,
+        content: "Hello '世界'".into(),
+        model_used: None,
+        origin,
+        created_at: NOW,
+    }
+}
+
+#[tokio::test]
+async fn desktop_auth_round_trips_without_storing_url_credentials() -> AppResult<()> {
+    let db = memory().await?;
+    db.create_workspace(&workspace(FIRST)).await?;
+    let mut config = agent(A, FIRST, ProviderKind::Antigravity);
+    config.auth_mode = AuthMode::LocalDesktop {
+        endpoint: None,
+        session: SessionState::Disconnected,
+    };
+    db.create_agent(&config).await?;
+    assert_eq!(
+        db.get_agent(A).await?.auth_mode.channel(),
+        AuthChannel::LocalDesktop
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let address = listener.local_addr()?;
+    config.auth_mode = AuthMode::LocalDesktop {
+        endpoint: Some(format!("http://{address}/local")),
+        session: SessionState::Ready,
+    };
+    db.update_agent(&config).await?;
+    let saved = db.get_agent(A).await?;
+    assert_eq!(saved, config);
+    config.auth_mode = AuthMode::LocalDesktop {
+        endpoint: Some(format!("http://user@{address}/local")),
+        session: SessionState::Ready,
+    };
+    assert!(matches!(
+        db.update_agent(&config).await,
+        Err(AppError::Storage(_))
+    ));
+    assert_eq!(db.get_agent(A).await?, saved);
+    Ok(())
+}
+
+#[tokio::test]
+async fn crud_and_canvas_preserve_fields() -> AppResult<()> {
+    let db = memory().await?;
+    let mut project = workspace(FIRST);
+    db.create_workspace(&project).await?;
+    assert_eq!(db.get_workspace(FIRST).await?, project);
+    project.name = "renamed".into();
+    db.update_workspace(&project).await?;
+    assert_eq!(db.list_workspaces().await?, [project]);
+
+    let mut node = remote();
+    db.create_remote_node(&node).await?;
+    assert_eq!(db.get_remote_node(node.id).await?, node);
+    node.name = "Updated".into();
+    node.platform = NodePlatform::Windows;
+    db.update_remote_node(&node).await?;
+    assert_eq!(db.list_remote_nodes().await?, [node]);
+
+    let mut config = agent(A, FIRST, ProviderKind::Gemini);
+    db.create_agent(&config).await?;
+    assert_eq!(db.get_agent(A).await?, config);
+    config.auth_mode = AuthMode::ApiKey {
+        secret_key_name: "fixture-entry".into(),
+    };
+    config.node_target = NodeTarget::Remote {
+        node_id: remote().id,
+    };
+    config.selected_model = Some(ModelId("model-1".into()));
+    db.update_agent(&config).await?;
+    assert!(matches!(
+        db.delete_remote_node(remote().id).await,
+        Err(AppError::Storage(_))
+    ));
+    db.update_agent_position(A, 2.5, -3.5).await?;
+    (config.canvas_x, config.canvas_y) = (2.5, -3.5);
+    assert_eq!(db.list_agents(FIRST).await?, [config]);
+
+    let mut thread = chat(A);
+    db.create_chat(&thread).await?;
+    assert_eq!(db.get_chat(thread.id).await?, thread);
+    thread.title = "new title".into();
+    thread.external_thread_id = Some("external".into());
+    db.update_chat(&thread).await?;
+    assert_eq!(db.list_chats(A).await?, [thread]);
+
+    let mut msg = message(10, A, MessageOrigin::Direct);
+    assert!(db.insert_message(&msg).await?);
+    assert!(matches!(
+        db.insert_message(&msg).await,
+        Err(AppError::Storage(_))
+    ));
+    msg.role = MessageRole::User;
+    msg.content = "Edited".into();
+    msg.model_used = Some(ModelId("model-1".into()));
+    db.update_message(&msg).await?;
+    assert_eq!(db.get_message(msg.id).await?, msg);
+    db.delete_message(msg.id).await?;
+    assert!(matches!(
+        db.get_message(msg.id).await,
+        Err(AppError::NotFound(_))
+    ));
+    db.delete_chat(chat(A).id).await?;
+    db.delete_agent(A).await?;
+    db.delete_remote_node(remote().id).await?;
+    db.delete_workspace(FIRST).await?;
+    assert!(db.list_chats(A).await?.is_empty());
+    assert!(db.list_remote_nodes().await?.is_empty());
+    assert!(db.list_workspaces().await?.is_empty());
+    assert!(db.list_all_agents().await?.is_empty());
+    assert!(matches!(
+        db.update_agent_position(A, 0.0, 0.0).await,
+        Err(AppError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.delete_workspace(FIRST).await,
+        Err(AppError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn internal_and_cross_project_edges_form_one_dag() -> AppResult<()> {
+    let db = memory().await?;
+    projects(&db).await?;
+    assert_eq!(db.list_all_agents().await?.len(), 3);
+    assert_eq!(
+        db.list_agents(SECOND).await?,
+        [agent(C, SECOND, ProviderKind::ClaudeDesktop)]
+    );
+    let local = edge(10, A, B, Some(FIRST));
+    let mut cross = edge(11, B, C, None);
+    assert!(matches!(
+        db.create_edge(&edge(30, A, B, None)).await,
+        Err(AppError::Graph(_))
+    ));
+    assert!(matches!(
+        db.create_edge(&edge(31, B, C, Some(FIRST))).await,
+        Err(AppError::Graph(_))
+    ));
+    db.create_edge(&local).await?;
+    db.create_edge(&cross).await?;
+    assert_eq!(db.get_edge(cross.id).await?, cross);
+    assert_eq!(db.list_edges(FIRST).await?, [local]);
+    assert!(db.list_edges(SECOND).await?.is_empty());
+    assert_eq!(db.list_all_edges().await?.len(), 2);
+    assert!(matches!(
+        db.create_edge(&edge(12, C, A, None)).await,
+        Err(AppError::Graph(_))
+    ));
+    assert!(matches!(
+        db.create_edge(&edge(13, B, C, None)).await,
+        Err(AppError::Storage(_))
+    ));
+    cross.mode = EdgeMode::Auto { max_hops: 4 };
+    cross.transform_template = Some("Context {{content}}".into());
+    db.update_edge(&cross).await?;
+    assert_eq!(db.get_edge(cross.id).await?, cross);
+    assert!(matches!(
+        db.update_edge(&edge(11, B, A, Some(FIRST))).await,
+        Err(AppError::Graph(_))
+    ));
+    assert_eq!(db.get_edge(cross.id).await?, cross);
+    db.delete_edge(cross.id).await?;
+    assert!(matches!(
+        db.get_edge(cross.id).await,
+        Err(AppError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_link_checks_cross_project_paths_and_excludes_the_replaced_edge() -> AppResult<()> {
+    let db = memory().await?;
+    projects(&db).await?;
+    db.create_edge(&edge(31, A, C, None)).await?;
+    db.create_edge(&edge(32, C, B, None)).await?;
+    assert!(matches!(
+        db.create_edge(&edge(33, B, A, Some(FIRST))).await,
+        Err(AppError::Graph(_))
+    ));
+    assert!(matches!(
+        db.update_edge(&edge(31, A, C, Some(FIRST))).await,
+        Err(AppError::Graph(_))
+    ));
+    let reversed = edge(31, C, A, None);
+    db.update_edge(&reversed).await?;
+    assert_eq!(db.get_edge(reversed.id).await?, reversed);
+    db.create_edge(&edge(33, B, A, Some(FIRST))).await?;
+    assert_eq!(db.list_all_edges().await?.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_input_does_not_reach_persistent_configuration() -> AppResult<()> {
+    let db = memory().await?;
+    let mut node = remote();
+    node.ws_url.push_str("?access_token=fixture");
+    assert!(matches!(
+        db.create_remote_node(&node).await,
+        Err(AppError::Storage(_))
+    ));
+    assert!(db.list_remote_nodes().await?.is_empty());
+    projects(&db).await?;
+    assert!(matches!(
+        db.update_agent_position(A, f32::NAN, 0.0).await,
+        Err(AppError::Storage(_))
+    ));
+    assert_eq!(
+        db.get_agent(A).await?,
+        agent(A, FIRST, ProviderKind::Antigravity)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_is_idempotent_and_cascades_are_project_scoped() -> AppResult<()> {
+    let db = memory().await?;
+    projects(&db).await?;
+    db.create_chat(&chat(A)).await?;
+    db.create_chat(&chat(C)).await?;
+    let cross = edge(12, A, C, None);
+    db.create_edge(&cross).await?;
+    db.create_edge(&edge(13, A, B, Some(FIRST))).await?;
+    let original = message(21, A, MessageOrigin::Direct);
+    assert!(db.insert_message(&original).await?);
+    assert!(
+        db.insert_message(&message(22, A, MessageOrigin::Direct))
+            .await?
+    );
+    let origin = MessageOrigin::Forwarded {
+        source_message_id: original.id,
+        source_edge_id: cross.id,
+    };
+    assert!(matches!(
+        db.insert_message(&message(23, A, origin)).await,
+        Err(AppError::Storage(_))
+    ));
+    let delivered = message(24, C, origin);
+    assert!(db.insert_message(&delivered).await?);
+    assert!(!db.insert_message(&delivered).await?);
+    assert!(!db.insert_message(&message(25, C, origin)).await?);
+    assert_eq!(db.get_message(delivered.id).await?, delivered);
+    db.delete_workspace(FIRST).await?;
+    assert!(db.list_agents(FIRST).await?.is_empty());
+    assert!(db.list_chats(A).await?.is_empty());
+    assert!(db.list_messages(chat(A).id).await?.is_empty());
+    assert!(db.list_all_edges().await?.is_empty());
+    assert_eq!(db.list_messages(chat(C).id).await?, [delivered]);
+    assert!(!db.insert_message(&message(26, C, origin)).await?);
+    db.delete_workspace(SECOND).await?;
+    assert!(db.list_messages(chat(C).id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn database_rejects_both_partial_lineages() -> AppResult<()> {
+    let db = memory().await?;
+    projects(&db).await?;
+    db.create_chat(&chat(A)).await?;
+    for (source, edge) in [(Some("source"), None), (None, Some("edge"))] {
+        let result = sqlx::query(
+            "INSERT INTO messages (id, chat_id, role, content, source_message_id,
+                    source_edge_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::nil().to_string())
+        .bind(chat(A).id.to_string())
+        .bind("User")
+        .bind("body")
+        .bind(source)
+        .bind(edge)
+        .bind(NOW)
+        .execute(db.pool())
+        .await;
+        assert!(
+            matches!(&result, Err(sqlx::Error::Database(err)) if err.is_check_violation()
+            && err.message().contains("source_message_id IS NULL) = (source_edge_id IS NULL")),
+            "{result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_cache_replaces_one_scope_and_rolls_back_failed_refresh() -> AppResult<()> {
+    let db = memory().await?;
+    let node = remote();
+    db.create_remote_node(&node).await?;
+    let local = NodeTarget::Local;
+    let remote = NodeTarget::Remote { node_id: node.id };
+    let provider = ProviderKind::ClaudeDesktop;
+    let channel = AuthChannel::WebSubscription;
+    let model = |name: &str| ModelDescriptor {
+        provider_kind: provider,
+        auth_channel: channel,
+        model_id: ModelId(name.into()),
+        display_name: name.into(),
+        tier_hint: Some("pro".into()),
+    };
+    db.cache_models(provider, channel, local, &[model("a")], NOW)
+        .await?;
+    db.cache_models(provider, channel, remote, &[model("b")], NOW)
+        .await?;
+    assert!(matches!(
+        db.cache_models(provider, channel, local, &[model("c"), model("c")], NOW)
+            .await,
+        Err(AppError::Storage(_))
+    ));
+    assert_eq!(
+        db.load_cached_models(provider, channel, local).await?,
+        [model("a")]
+    );
+    assert!(db
+        .load_cached_models(provider, AuthChannel::ApiKey, local)
+        .await?
+        .is_empty());
+    assert!(db
+        .load_cached_models(ProviderKind::ChatGpt, channel, local)
+        .await?
+        .is_empty());
+    db.cache_models(provider, channel, local, &[], NOW).await?;
+    assert!(db
+        .load_cached_models(provider, channel, local)
+        .await?
+        .is_empty());
+    assert_eq!(
+        db.load_cached_models(provider, channel, remote).await?,
+        [model("b")]
+    );
+    db.delete_remote_node(node.id).await?;
+    assert!(db
+        .load_cached_models(provider, channel, remote)
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_database_uses_wal_and_serializes_competing_edges() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", dir.path().join("mesh.db").display());
+    let db = SqliteRepository::connect_and_migrate(&url).await?;
+    let (mode, fk): (String, i64) = sqlx::query_as(
+        "SELECT journal_mode, foreign_keys FROM pragma_journal_mode, pragma_foreign_keys",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    assert_eq!(mode, "wal");
+    assert_eq!(fk, 1);
+    projects(&db).await?;
+    let forward = edge(10, A, C, None);
+    let reverse = edge(11, C, A, None);
+    let pair = tokio::join!(db.create_edge(&forward), db.create_edge(&reverse));
+    assert!(
+        matches!(
+            &pair,
+            (Ok(()), Err(AppError::Graph(_))) | (Err(AppError::Graph(_)), Ok(()))
+        ),
+        "{pair:?}"
+    );
+    db.pool().close().await;
+    let reopened = SqliteRepository::connect_and_migrate(&url).await?;
+    assert_eq!(reopened.list_all_edges().await?.len(), 1);
+    reopened.pool().close().await;
+    Ok(())
+}

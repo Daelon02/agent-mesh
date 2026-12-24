@@ -1,0 +1,291 @@
+use crate::{
+    catalog::busy, now_ms, validate_text, ActiveRun, Entity, MeshOrchestrator,
+    OrchestratorEvent as Event, State,
+};
+use core_domain::{
+    AgentConfig, AgentId, AppError, AppResult, ChatId, ChatMessage, ChatThread, MessageId,
+    MessageOrigin, MessageRole, RunId, RunState,
+};
+use providers::{AgentProvider, CancellationToken, ChatRequest, StreamChunk, StreamOutput};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const CHANNEL_SIZE: usize = 32;
+// Allow the browser adapter to stop generation and close the dedicated tab.
+const CANCEL_GRACE: Duration = Duration::from_secs(20);
+
+struct Job {
+    run_id: RunId,
+    agent: AgentConfig,
+    chat: ChatThread,
+    prompt: String,
+    hop: u8,
+    cancel: CancellationToken,
+    provider: Arc<dyn AgentProvider>,
+}
+
+impl MeshOrchestrator {
+    pub async fn send_user_message(&self, chat_id: ChatId, prompt: &str) -> AppResult<RunId> {
+        validate_text(prompt)?;
+        let mut state = self.state.lock().await;
+        if state.active.contains_key(&chat_id) {
+            return Err(busy());
+        }
+        let chat = self.get_chat(chat_id).await?;
+        let agent = self.get_agent(chat.agent_id).await?;
+        self.start(
+            &mut state,
+            agent,
+            chat,
+            prompt.into(),
+            MessageOrigin::Direct,
+            0,
+        )
+        .await?
+        .ok_or_else(|| AppError::Storage("direct message was not inserted".into()))
+    }
+
+    pub async fn cancel_run(&self, chat_id: ChatId) -> AppResult<()> {
+        let state = self.state.lock().await;
+        let run = state
+            .active
+            .get(&chat_id)
+            .ok_or_else(|| AppError::NotFound("active run".into()))?;
+        run.cancel.cancel();
+        tracing::info!(run_id = %run.run_id, "Cancellation requested");
+        Ok(())
+    }
+
+    // The lock covers admission through registration. No provider future is
+    // polled under this lock, so different chats may stream concurrently.
+    pub(super) async fn start(
+        &self,
+        state: &mut State,
+        agent: AgentConfig,
+        chat: ChatThread,
+        prompt: String,
+        origin: MessageOrigin,
+        hop: u8,
+    ) -> AppResult<Option<RunId>> {
+        if state.active.contains_key(&chat.id) {
+            return Err(busy());
+        }
+        validate_text(&prompt)?;
+        let provider = self.provider(&agent)?;
+        let input = ChatMessage {
+            id: MessageId(Uuid::now_v7()),
+            chat_id: chat.id,
+            role: MessageRole::User,
+            content: prompt,
+            model_used: None,
+            origin,
+            created_at: now_ms()?,
+        };
+        if !self.repo.insert_message(&input).await? {
+            return Ok(None);
+        }
+
+        let run_id = RunId(Uuid::now_v7());
+        let cancel = CancellationToken::new();
+        state.active.insert(
+            chat.id,
+            ActiveRun {
+                queue: Default::default(),
+                agent: agent.id,
+                workspace: agent.workspace_id,
+                run_id,
+                cancel: cancel.clone(),
+            },
+        );
+        state.workers += 1;
+        let job = Job {
+            run_id,
+            agent,
+            chat,
+            prompt: input.content.to_owned(),
+            hop,
+            cancel,
+            provider,
+        };
+        self.emit(Event::MessageCommitted {
+            run_id,
+            message: Arc::new(input),
+        });
+        self.transition(job.agent.id, job.chat.id, run_id, RunState::Streaming);
+        self.spawn(job);
+        Ok(Some(run_id))
+    }
+
+    fn transition(&self, agent_id: AgentId, chat_id: ChatId, run_id: RunId, state: RunState) {
+        match &state {
+            RunState::Failed { .. } => tracing::error!(%run_id, "Generation failed"),
+            RunState::Cancelled => tracing::info!(%run_id, "Generation cancelled"),
+            RunState::Completed => tracing::info!(%run_id, "Generation committed"),
+            _ => tracing::info!(%run_id, "Generation started"),
+        }
+        self.emit(Event::RunStateChanged {
+            agent_id,
+            chat_id,
+            run_id,
+            state,
+        });
+    }
+
+    fn spawn(&self, job: Job) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            engine.execute(job).await;
+            engine.state.lock().await.workers -= 1;
+            engine.changed.notify_waiters();
+        });
+    }
+
+    async fn execute(&self, mut job: Job) {
+        let result = self.stream(&mut job).await;
+        // The same lock orders cancellation and commit: once the commit wins,
+        // cancel_run can no longer report that it stopped this generation.
+        let mut state = self.state.lock().await;
+        let reply = match result {
+            Ok(_) if job.cancel.is_cancelled() => Err(AppError::Cancelled),
+            Ok(output) => self.commit(&job, output).await,
+            Err(error) => Err(error),
+        };
+        let finished = state.active.remove(&job.chat.id);
+        let terminal = match &reply {
+            Ok(_) => RunState::Completed,
+            Err(AppError::Cancelled) => RunState::Cancelled,
+            Err(error) => RunState::Failed {
+                message: safe_failure(error).into(),
+            },
+        };
+        state.last.insert(job.agent.id, terminal.to_owned());
+        self.transition(job.agent.id, job.chat.id, job.run_id, terminal);
+        if let Some(run) = finished {
+            self.resume_queue(&mut state, job.chat.id, run.queue).await;
+        }
+        if let Ok(message_id) = reply {
+            let auto = self
+                .routes(&mut state, job.agent.id, job.chat.id, message_id, job.hop)
+                .await;
+            drop(state);
+            self.dispatch_auto(message_id, auto, job.hop).await;
+        }
+    }
+
+    async fn commit(&self, job: &Job, output: StreamOutput) -> AppResult<MessageId> {
+        validate_text(&output.full_text)?;
+        let message = ChatMessage {
+            id: MessageId(Uuid::now_v7()),
+            chat_id: job.chat.id,
+            role: MessageRole::Assistant,
+            content: output.full_text,
+            model_used: job.agent.selected_model.to_owned(),
+            origin: MessageOrigin::Direct,
+            created_at: now_ms()?,
+        };
+        if !self.repo.insert_message(&message).await? {
+            return Err(AppError::Storage("assistant reply was not inserted".into()));
+        }
+        let id = message.id;
+        self.emit(Event::MessageCommitted {
+            run_id: job.run_id,
+            message: Arc::new(message),
+        });
+        Ok(id)
+    }
+
+    async fn stream(&self, job: &mut Job) -> AppResult<StreamOutput> {
+        if job.cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        let (tx, mut rx) = mpsc::channel(CHANNEL_SIZE);
+        let mut request = ChatRequest::new(std::mem::take(&mut job.prompt));
+        request.system_prompt =
+            (!job.agent.system_prompt.is_empty()).then(|| job.agent.system_prompt.to_owned());
+        request.external_thread_id = job.chat.external_thread_id.to_owned();
+        request.model = job.agent.selected_model.to_owned();
+        request.events = Some(tx);
+        let mut stream = job.provider.stream_reply(request, job.cancel.clone());
+        let grace = async {
+            job.cancel.cancelled().await;
+            tokio::time::sleep(CANCEL_GRACE).await;
+        };
+        tokio::pin!(grace);
+        let mut failure = None;
+        let result = loop {
+            tokio::select! {
+                result = &mut stream => break result,
+                Some(chunk) = rx.recv() => {
+                    if failure.is_none() {
+                        if let Err(error) = self.chunk(job.run_id, &mut job.chat, chunk).await {
+                            job.cancel.cancel();
+                            failure = Some(error);
+                        }
+                    }
+                }
+                _ = &mut grace => break Err(AppError::Cancelled),
+            }
+        };
+        // A provider may return immediately after sending its last batch.
+        // Drain buffered events without waiting for retained sender clones.
+        rx.close();
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        while let Ok(chunk) = rx.try_recv() {
+            self.chunk(job.run_id, &mut job.chat, chunk).await?;
+        }
+        let output = result?;
+        if let Some(id) = &output.external_thread_id {
+            self.bind(&mut job.chat, id).await?;
+        }
+        Ok(output)
+    }
+
+    async fn chunk(
+        &self,
+        run_id: RunId,
+        chat: &mut ChatThread,
+        chunk: StreamChunk,
+    ) -> AppResult<()> {
+        match chunk {
+            StreamChunk::ExternalThreadBound { external_thread_id } => {
+                self.bind(chat, &external_thread_id).await?
+            }
+            StreamChunk::Delta { text } => self.emit(Event::MessageDelta {
+                run_id,
+                chat_id: chat.id,
+                text: text.into(),
+            }),
+            StreamChunk::Done { .. } => {} // Only StreamOutput authorizes the commit.
+        }
+        Ok(())
+    }
+
+    async fn bind(&self, chat: &mut ChatThread, id: &str) -> AppResult<()> {
+        validate_text(id)?;
+        match chat.external_thread_id.as_deref() {
+            Some(old) if old == id => return Ok(()),
+            Some(_) => return Err(AppError::Provider("unexpected thread change".into())),
+            None => {}
+        }
+        let _guard = self.state.lock().await;
+        // Preserve a rename that happened during generation.
+        let mut latest = self.get_chat(chat.id).await?;
+        latest.external_thread_id = Some(id.to_owned());
+        self.repo.update_chat(&latest).await?;
+        *chat = latest;
+        self.emit(Event::Updated(Entity::Chat(chat.id)));
+        Ok(())
+    }
+}
+
+fn safe_failure(error: &AppError) -> &'static str {
+    match error {
+        AppError::Auth(_) => "Authentication required",
+        AppError::Storage(_) | AppError::NotFound(_) => "Failed to persist conversation",
+        AppError::Validation(_) => "Invalid request or response",
+        _ => "Generation failed",
+    }
+}

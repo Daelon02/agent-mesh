@@ -1,0 +1,28 @@
+{
+  "chatgpt.com": {
+    "home": "https://chatgpt.com/",
+    "thread_path": "/c/",
+    "login": "[data-testid='login-button'], a[href*='/auth/login']",
+    "model_picker": "[data-testid='model-switcher-dropdown-button'], button[aria-label*='Model selector' i]",
+    "model_options": "[data-testid^='model-switcher-']:not(button[aria-haspopup]), [role='menuitemradio'], [role='listbox'] [role='option']",
+    "more_models": "[role='menuitem'][aria-haspopup='menu'], [data-testid='legacy-models']",
+    "composer": "#prompt-textarea, textarea[data-id='root']",
+    "submit": "[data-testid='send-button'], button[aria-label='Send prompt']",
+    "stop": "[data-testid='stop-button'], button[aria-label='Stop streaming']",
+    "assistant": "[data-message-author-role='assistant']",
+    "finished": "[data-testid='copy-turn-action-button']"
+  },
+  "claude.ai": {
+    "home": "https://claude.ai/new",
+    "thread_path": "/chat/",
+    "login": "a[href='/login'], form[action*='login'], input[type='email']",
+    "model_picker": "[data-testid='model-selector-dropdown'], button[aria-label*='model' i][aria-haspopup]",
+    "model_options": "[role='menuitemradio'], [role='menuitem']:not([aria-haspopup]), [role='option'], [data-testid^='model-option']",
+    "more_models": "[role='menuitem'][aria-haspopup='menu']",
+    "composer": "[data-testid='chat-input'][contenteditable='true'], div.ProseMirror[contenteditable='true']",
+    "submit": "button[aria-label='Send message'], [data-testid='send-button']",
+    "stop": "button[aria-label='Stop response'], [data-testid='stop-button']",
+    "assistant": "[data-is-streaming] .font-claude-message, [data-testid='assistant-message']",
+    "finished": "button[aria-label='Copy response'], [data-testid='action-bar-copy']"
+  }
+}

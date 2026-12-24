@@ -1,0 +1,329 @@
+use crate::{
+    catalog::busy, ApprovalDecision, MeshOrchestrator, OrchestratorEvent as Event, PendingApproval,
+    State,
+};
+use core_domain::{
+    AgentEdge, AgentId, AppError, AppResult, ChatId, EdgeId, EdgeMode, MessageId, MessageOrigin,
+    RunId,
+};
+use std::collections::VecDeque;
+
+pub(super) struct QueuedForward {
+    message: MessageId,
+    edge: AgentEdge,
+    hop: u8,
+}
+
+/// Substitute only placeholders in the template, never those inside user text.
+pub fn render_forwarded_prompt(
+    template: Option<&str>,
+    content: &str,
+    source_agent_name: &str,
+) -> String {
+    let Some(mut rest) = template else {
+        return content.to_owned();
+    };
+    let mut rendered = String::with_capacity(rest.len());
+    while let Some((before, after)) = rest.split_once("{{") {
+        rendered.push_str(before);
+        if let Some(tail) = after.strip_prefix("content}}") {
+            rendered.push_str(content);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("source_agent}}") {
+            rendered.push_str(source_agent_name);
+            rest = tail;
+        } else {
+            rendered.push_str("{{");
+            rest = after;
+        }
+    }
+    rendered.push_str(rest);
+    rendered
+}
+
+impl State {
+    pub(super) fn approvals(&self) -> Vec<PendingApproval> {
+        let mut approvals: Vec<_> = self.pending.values().copied().collect();
+        approvals.sort_unstable_by_key(|p| (p.source_message_id.0, p.edge_id.0));
+        approvals
+    }
+}
+
+impl MeshOrchestrator {
+    pub async fn list_pending_approvals(&self) -> Vec<PendingApproval> {
+        self.state.lock().await.approvals()
+    }
+
+    pub(super) fn invalidate(&self, state: &mut State, matches: impl Fn(&PendingApproval) -> bool) {
+        state.pending.retain(|_, approval| {
+            if !matches(approval) {
+                return true;
+            }
+            self.emit(Event::PendingApprovalResolved {
+                approval: *approval,
+                decision: ApprovalDecision::Invalidated,
+            });
+            false
+        });
+    }
+
+    pub async fn reject_forwarding(
+        &self,
+        source_message_id: MessageId,
+        edge_id: EdgeId,
+    ) -> AppResult<()> {
+        let mut state = self.state.lock().await;
+        let approval = state
+            .pending
+            .remove(&(source_message_id, edge_id))
+            .ok_or_else(|| AppError::NotFound("pending approval".into()))?;
+        self.emit(Event::PendingApprovalResolved {
+            approval,
+            decision: ApprovalDecision::Rejected,
+        });
+        Ok(())
+    }
+
+    pub async fn approve_forwarding(
+        &self,
+        source_message_id: MessageId,
+        edge_id: EdgeId,
+        target_chat_id: Option<ChatId>,
+    ) -> AppResult<Option<RunId>> {
+        let mut state = self.state.lock().await;
+        let key = (source_message_id, edge_id);
+        let Some(approval) = state.pending.get(&key).copied() else {
+            if self
+                .repo
+                .delivery_exists(source_message_id, edge_id)
+                .await?
+            {
+                return Ok(None);
+            }
+            return Err(AppError::NotFound("pending approval".into()));
+        };
+        let edge = self.get_edge(edge_id).await?;
+        if edge.mode != EdgeMode::RequireApproval
+            || edge.source_agent_id != approval.source_agent_id
+            || edge.target_agent_id != approval.target_agent_id
+        {
+            return Err(AppError::Graph("approval no longer matches edge".into()));
+        }
+        // Keep the approval on validation, provider resolution or storage failure.
+        let result = self
+            .deliver(
+                &mut state,
+                source_message_id,
+                &edge,
+                target_chat_id,
+                approval.hop,
+            )
+            .await?;
+        state.pending.remove(&key);
+        self.emit(Event::PendingApprovalResolved {
+            approval,
+            decision: ApprovalDecision::Approved,
+        });
+        Ok(result)
+    }
+
+    pub async fn forward_message(
+        &self,
+        source_message_id: MessageId,
+        edge_id: EdgeId,
+        target_chat_id: Option<ChatId>,
+    ) -> AppResult<Option<RunId>> {
+        let mut state = self.state.lock().await;
+        let edge = self.get_edge(edge_id).await?;
+        if edge.mode != EdgeMode::Manual {
+            return Err(AppError::Validation(
+                "manual forwarding requires a manual edge".into(),
+            ));
+        }
+        self.deliver(&mut state, source_message_id, &edge, target_chat_id, 0)
+            .await
+    }
+
+    pub(super) async fn routes(
+        &self,
+        state: &mut State,
+        source_agent_id: AgentId,
+        source_chat_id: ChatId,
+        source_message_id: MessageId,
+        hop: u8,
+    ) -> Vec<AgentEdge> {
+        let Ok(edges) = self.repo.list_outgoing_edges(source_agent_id).await else {
+            self.routing_failed(source_message_id, None);
+            return Vec::new();
+        };
+        let mut automatic = Vec::new();
+        for edge in edges {
+            match edge.mode {
+                EdgeMode::Manual => {}
+                EdgeMode::RequireApproval => {
+                    let approval = PendingApproval {
+                        source_message_id,
+                        edge_id: edge.id,
+                        source_chat_id,
+                        source_agent_id,
+                        target_agent_id: edge.target_agent_id,
+                        hop,
+                    };
+                    state.pending.insert((source_message_id, edge.id), approval);
+                    self.emit(Event::PendingApprovalCreated { approval });
+                }
+                EdgeMode::Auto { .. } if edge.mode.allows_auto_delivery(hop) => {
+                    automatic.push(edge)
+                }
+                EdgeMode::Auto { .. } => {}
+            }
+        }
+        automatic
+    }
+
+    fn routing_failed(&self, source_message_id: MessageId, edge_id: Option<EdgeId>) {
+        tracing::warn!(%source_message_id, "Message routing failed");
+        self.emit(Event::RoutingFailed {
+            source_message_id,
+            edge_id,
+        });
+    }
+
+    pub(super) async fn dispatch_auto(&self, message: MessageId, edges: Vec<AgentEdge>, hop: u8) {
+        // Only admission is serialized. Each accepted generation runs independently.
+        for edge in edges {
+            let mut state = self.state.lock().await;
+            if self
+                .auto(&mut state, message, &edge, None, hop)
+                .await
+                .is_err()
+            {
+                self.routing_failed(message, Some(edge.id));
+            }
+        }
+    }
+
+    // Transfer the queue to the next accepted run. Skip invalidated or duplicate
+    // deliveries without losing the rest or waking every waiter on every commit.
+    pub(super) async fn resume_queue(
+        &self,
+        state: &mut State,
+        chat: ChatId,
+        mut queue: VecDeque<QueuedForward>,
+    ) {
+        while let Some(item) = queue.pop_front() {
+            match self
+                .auto(state, item.message, &item.edge, Some(chat), item.hop)
+                .await
+            {
+                Ok(Some(_)) => {
+                    if let Some(run) = state.active.get_mut(&chat) {
+                        run.queue = queue;
+                    }
+                    return;
+                }
+                Ok(None) => continue,
+                Err(_) => self.routing_failed(item.message, Some(item.edge.id)),
+            }
+        }
+    }
+
+    async fn auto(
+        &self,
+        state: &mut State,
+        message: MessageId,
+        edge: &AgentEdge,
+        chat: Option<ChatId>,
+        hop: u8,
+    ) -> AppResult<Option<RunId>> {
+        // An edit or deletion while waiting must not silently redirect content.
+        if self.get_edge(edge.id).await? != *edge {
+            return Err(AppError::Graph("routing edge changed".into()));
+        }
+        self.deliver(state, message, edge, chat, hop).await
+    }
+
+    async fn deliver(
+        &self,
+        state: &mut State,
+        source_message_id: MessageId,
+        edge: &AgentEdge,
+        target_chat_id: Option<ChatId>,
+        hop: u8,
+    ) -> AppResult<Option<RunId>> {
+        let message = self.repo.get_message(source_message_id).await?;
+        let source_chat = self.get_chat(message.chat_id).await?;
+        if source_chat.agent_id != edge.source_agent_id {
+            return Err(AppError::Graph(
+                "message does not belong to source agent".into(),
+            ));
+        }
+        let source = self.get_agent(edge.source_agent_id).await?;
+        let target = self.get_agent(edge.target_agent_id).await?;
+        let chat = match target_chat_id {
+            Some(id) => self.get_chat(id).await?,
+            None => match self.repo.latest_chat(target.id).await? {
+                Some(chat) => chat,
+                None => self.new_chat(target.id, &target.name).await?,
+            },
+        };
+        if chat.agent_id != target.id {
+            return Err(AppError::Graph(
+                "chat does not belong to target agent".into(),
+            ));
+        }
+        let source_edge_id = edge.id;
+        if let Some(run) = state.active.get_mut(&chat.id) {
+            if matches!(edge.mode, EdgeMode::Auto { .. }) {
+                run.queue.push_back(QueuedForward {
+                    message: source_message_id,
+                    edge: edge.to_owned(),
+                    hop,
+                });
+                self.emit(Event::ForwardingQueued {
+                    source_message_id,
+                    edge_id: source_edge_id,
+                    target_chat_id: chat.id,
+                });
+                return Ok(None);
+            }
+            if self
+                .repo
+                .delivery_exists(source_message_id, source_edge_id)
+                .await?
+            {
+                return Ok(None);
+            }
+            return Err(busy());
+        }
+        let prompt = render_forwarded_prompt(
+            edge.transform_template.as_deref(),
+            &message.content,
+            &source.name,
+        );
+        let origin = MessageOrigin::Forwarded {
+            source_message_id,
+            source_edge_id,
+        };
+        self.start(state, target, chat, prompt, origin, hop.saturating_add(1))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_are_not_recursive() {
+        assert_eq!(render_forwarded_prompt(None, "abc", "x"), "abc");
+        assert_eq!(
+            render_forwarded_prompt(
+                Some("{{source_agent}} {{unknown}} {{content}}{{content}}"),
+                "{{source_agent}}",
+                "{{content}}"
+            ),
+            "{{content}} {{unknown}} {{source_agent}}{{source_agent}}"
+        );
+    }
+}

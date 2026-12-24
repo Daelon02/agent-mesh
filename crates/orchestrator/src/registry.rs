@@ -1,0 +1,81 @@
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+use core_domain::{AgentConfig, AgentId, AppError, AppResult, AuthMode, NodeTarget, ProviderKind};
+use providers::{
+    AgentProvider, AntigravityProvider, ChatGptChromeProvider, ClaudeDesktopProvider,
+    ClaudeTransport,
+};
+
+pub trait ProviderFactory: Send + Sync {
+    fn resolve(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>>;
+}
+
+pub struct ProviderRegistry {
+    app_data: PathBuf,
+    cli: HashMap<AgentId, (PathBuf, PathBuf)>,
+}
+
+impl ProviderRegistry {
+    pub fn new(app_data: impl Into<PathBuf>) -> Self {
+        Self {
+            app_data: app_data.into(),
+            cli: HashMap::new(),
+        }
+    }
+
+    /// Only the specified agent may run this executable in this project.
+    pub fn with_antigravity_cli(
+        mut self,
+        agent: AgentId,
+        executable: impl Into<PathBuf>,
+        project: impl Into<PathBuf>,
+    ) -> Self {
+        self.cli.insert(agent, (executable.into(), project.into()));
+        self
+    }
+}
+
+impl ProviderFactory for ProviderRegistry {
+    fn resolve(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>> {
+        if agent.node_target != NodeTarget::Local {
+            return Err(AppError::Validation(
+                "remote provider is not configured".into(),
+            ));
+        }
+        match (agent.provider_kind, &agent.auth_mode) {
+            (ProviderKind::Antigravity, AuthMode::LocalDesktop { .. }) => {
+                let provider = match self.cli.get(&agent.id) {
+                    Some((path, project)) => AntigravityProvider::from_cli(path, project)?,
+                    None => AntigravityProvider::new(&agent.auth_mode)?,
+                };
+                Ok(Arc::new(provider))
+            }
+            (ProviderKind::ChatGpt, AuthMode::WebSubscription { profile_name, .. }) => Ok(
+                Arc::new(ChatGptChromeProvider::new(&self.app_data, profile_name)?),
+            ),
+            (ProviderKind::ClaudeDesktop, auth) => {
+                let transport = match auth {
+                    AuthMode::LocalDesktop {
+                        endpoint: Some(url),
+                        ..
+                    } => ClaudeTransport::LocalDesktop {
+                        endpoint: url.to_owned(),
+                    },
+                    AuthMode::WebSubscription { profile_name, .. } => ClaudeTransport::Chrome {
+                        app_data: self.app_data.to_owned(),
+                        profile_name: profile_name.to_owned(),
+                    },
+                    _ => {
+                        return Err(AppError::Validation(
+                            "Claude requires a local bridge URL or a Chrome profile".into(),
+                        ))
+                    }
+                };
+                Ok(Arc::new(ClaudeDesktopProvider::new(transport)?))
+            }
+            _ => Err(AppError::Validation(
+                "unsupported provider and authentication combination".into(),
+            )),
+        }
+    }
+}
