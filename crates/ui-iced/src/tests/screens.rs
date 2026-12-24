@@ -35,24 +35,14 @@ fn total(items: &[u32]) -> u32 {
     app.feed.replace(data);
     capture(&app, 1320, 950, "ux5")?;
     check_selection(&app)?;
+    check_multi_block_copy(&app)?;
     let labels = check_frame(&app, "ux5-hover", &[(288., 178.), (26., 76.)], 1.5, None)?;
     assert!(labels.iter().any(|s| s == "Копіювати LaTeX"));
     Ok(())
 }
 
-fn check_selection(app: &App) -> AppResult<()> {
-    use iced::mouse::{Button, Event};
-    let viewport = Viewport::with_physical_size(Size::new(1320, 950), 1.);
-    let theme = view::theme(app.settings.values.theme_preset);
-    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
-    let mut ui = UserInterface::build(
-        app.view(),
-        viewport.logical_size(),
-        Default::default(),
-        &mut renderer,
-    );
-    let before = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
-    let origin = renderer
+fn paragraph_origin(renderer: &mut iced::Renderer, prefix: &str) -> AppResult<Point> {
+    renderer
         .layers()
         .iter()
         .flat_map(|layer| layer.text.iter().flat_map(|batch| batch.as_slice()))
@@ -72,10 +62,50 @@ fn check_selection(app: &App) -> AppResult<()> {
                 .lines
                 .first()?
                 .text()
-                .starts_with("Використаємо")
+                .starts_with(prefix)
                 .then_some(*position * *transformation)
         })
-        .ok_or_else(|| AppError::Validation("missing selectable paragraph".into()))?;
+        .ok_or_else(|| AppError::Validation("missing selectable paragraph".into()))
+}
+#[derive(Default)]
+struct TestClipboard(Vec<String>);
+impl iced::advanced::Clipboard for TestClipboard {
+    fn read(&self, _: iced::advanced::clipboard::Kind) -> Option<String> {
+        None
+    }
+    fn write(&mut self, _: iced::advanced::clipboard::Kind, value: String) {
+        self.0.push(value);
+    }
+}
+
+fn copy_event() -> iced::Event {
+    use iced::keyboard::{
+        self,
+        key::{Code, Physical},
+    };
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Character("с".into()),
+        modified_key: keyboard::Key::Character("С".into()),
+        physical_key: Physical::Code(Code::KeyC),
+        modifiers: keyboard::Modifiers::CTRL,
+        location: keyboard::Location::Standard,
+        text: None,
+    })
+}
+
+fn check_selection(app: &App) -> AppResult<()> {
+    use iced::mouse::{Button, Event};
+    let viewport = Viewport::with_physical_size(Size::new(1320, 950), 1.);
+    let theme = view::theme(app.settings.values.theme_preset);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let mut ui = UserInterface::build(
+        app.view(),
+        viewport.logical_size(),
+        Default::default(),
+        &mut renderer,
+    );
+    let before = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+    let origin = paragraph_origin(&mut renderer, "Використаємо")?;
     let start = Point::new(origin.x + 1., origin.y + 10.);
     let end = Point::new(origin.x + 170., start.y);
     for (point, event) in [
@@ -112,6 +142,52 @@ fn check_selection(app: &App) -> AppResult<()> {
         before.data() == after.data(),
         "selection remained after outside click"
     );
+    Ok(())
+}
+
+fn check_multi_block_copy(app: &App) -> AppResult<()> {
+    use iced::mouse::{Button, Event};
+    let viewport = Viewport::with_physical_size(Size::new(1320, 950), 1.);
+    let theme = view::theme(app.settings.values.theme_preset);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let mut ui = UserInterface::build(
+        app.view(),
+        viewport.logical_size(),
+        Default::default(),
+        &mut renderer,
+    );
+    let _ = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+    let first = paragraph_origin(&mut renderer, "Використаємо")?;
+    let code = paragraph_origin(&mut renderer, "fn total")?;
+    let start = Point::new(first.x + 1., first.y + 9.);
+    let end = Point::new(code.x + 1., code.y + 2. * 21. + 8.);
+    let expected = concat!(
+        "Використаємо дані з таблиці для $\\alpha_i$ і $x^2$.\n\n",
+        "Етап\tСтан\tКількість\nАналіз\tГотово\t42\nПеревірка\tЧекає\t8\n",
+        "☑ Зібрати дані\n☐ Перевірити результат\n\n",
+        r"$$\frac{1}{n}\sum_{i=1}^{n} \sqrt{x_i^2 + 1} \Rightarrow \begin{pmatrix}a&b\\c&d\end{pmatrix}$$",
+        "\n\nfn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n"
+    );
+    for (from, to) in [(start, end), (end, start)] {
+        let mut clip = TestClipboard::default();
+        for (point, event) in [
+            (from, iced::Event::Mouse(Event::ButtonPressed(Button::Left))),
+            (to, iced::Event::Mouse(Event::CursorMoved { position: to })),
+            (to, iced::Event::Mouse(Event::ButtonReleased(Button::Left))),
+            (to, copy_event()),
+        ] {
+            let _ = ui.update(
+                &[event],
+                Cursor::Available(point),
+                &mut renderer,
+                &mut clip,
+                &mut Vec::new(),
+            );
+        }
+        let selected = render_surface(&mut ui, &mut renderer, &theme, &viewport)?;
+        snapshot("multi-block", 1., selected)?;
+        assert_eq!(clip.0, [expected]);
+    }
     Ok(())
 }
 

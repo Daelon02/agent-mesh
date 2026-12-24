@@ -1428,6 +1428,7 @@ impl App {
             } else {
                 button(icon(Icon::Send, BG)).on_press_maybe(
                     (!saving
+                        && !self.autosave.conflicts.contains_key(&id)
                         && !sending
                         && !loading
                         && (has_files || input.lines().any(|line| !line.trim().is_empty())))
@@ -1488,6 +1489,21 @@ impl App {
             let controls = column![composer, buttons.push(send)].spacing(10);
             let drop_here = self.attachments.dragging && self.attachment_target() == Some(id);
             let mut strip = column![].spacing(4);
+            if self.autosave.conflicts.contains_key(&id) {
+                strip = strip
+                    .push(
+                        text(lang.tr("Draft changed on another device."))
+                            .size(14)
+                            .color(AMBER),
+                    )
+                    .push(
+                        row![
+                            soft(lang.tr("Keep mine"), Msg::KeepLocal(id)),
+                            link(lang.tr("Use shared"), Msg::UseShared(id))
+                        ]
+                        .spacing(5),
+                    );
+            }
             if !sending && !d.active(id) {
                 if let Some(menu) = inspector::mention_menu(lang, d, agent, id, input) {
                     strip = strip.push(menu);
@@ -1537,11 +1553,10 @@ impl App {
                 ..surface(COMPOSER, 16.)
             });
             layout = layout
-                .push(
-                    scrollable(container(feed.width(Fill)).center_x(Fill))
-                        .anchor_bottom()
-                        .height(Fill),
-                )
+                .push(selectable::feed(
+                    id,
+                    container(feed.width(Fill)).center_x(Fill),
+                ))
                 .push(
                     container(container(bar).max_width(780))
                         .padding(if split { 10 } else { 18 })

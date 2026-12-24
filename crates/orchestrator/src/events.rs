@@ -61,6 +61,10 @@ pub enum ApprovalDecision {
 
 #[derive(Debug, Clone)]
 pub enum OrchestratorEvent {
+    DraftChanged {
+        chat_id: ChatId,
+        revision: u64,
+    },
     Created(Entity),
     ChatsImported {
         agent_id: AgentId,

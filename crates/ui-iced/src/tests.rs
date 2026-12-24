@@ -2376,6 +2376,43 @@ async fn documents_and_code_reopen_and_export_without_original_paths() -> AppRes
     Ok(())
 }
 
+#[tokio::test]
+async fn live_drafts_update_an_open_editor_and_protect_concurrent_typing() -> AppResult<()> {
+    let (e, s) = fixture().await?;
+    let (mut app, _) = App::boot(PathBuf::new());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, s).await?))));
+    let mut events = e.subscribe();
+    let file = attachment_codec::attachment("phone.md".into(), b"test".to_vec())?;
+    e.save_draft(CHAT, "phone", Some(&[file])).await?;
+    let load = app.update(Msg::Event(events.recv().await.ok()));
+    let _ = app.update(result_of(load).await?);
+    assert_eq!(composer::prompt(&app.feed.editors[&CHAT]), "phone");
+    assert_eq!(app.attachments.drafts[&CHAT].files.len(), 1);
+    let _ = app.update(Msg::Paste(CHAT, " local".into()));
+    e.save_draft(CHAT, "other", Some(&[])).await?;
+    let load = app.update(Msg::Event(events.recv().await.ok()));
+    let _ = app.update(result_of(load).await?);
+    assert!(app.autosave.conflicts.contains_key(&CHAT));
+    assert_eq!(composer::prompt(&app.feed.editors[&CHAT]), "phone local");
+    let save = app.update(Msg::KeepLocal(CHAT));
+    let _ = app.update(result_of(save).await?);
+    assert_eq!(e.load_draft(CHAT).await?.text, "phone local");
+    assert_eq!(e.load_draft(CHAT).await?.files.len(), 1);
+    let _ = app.update(Msg::Paste(CHAT, " unsaved".into()));
+    e.discard_drafts(&[CHAT]).await?;
+    let save = app.update(Msg::SaveDrafts);
+    let load = app.update(result_of(save).await?);
+    let _ = app.update(result_of(load).await?);
+    assert!(app.autosave.conflicts.contains_key(&CHAT));
+    let load = app.update(Msg::UseShared(CHAT));
+    let _ = app.update(result_of(load).await?);
+    assert!(composer::prompt(&app.feed.editors[&CHAT]).is_empty());
+    assert!(app.draft_preview(CHAT).is_none());
+    assert!(!app.attachments.drafts.contains_key(&CHAT));
+    Ok(())
+}
+
 async fn save_pending(app: &mut App) -> AppResult<()> {
     let msg = result_of(app.update(Msg::SaveDrafts)).await?;
     assert!(matches!(&msg, Msg::DraftsSaved(errors) if errors.is_empty()));
@@ -2826,6 +2863,46 @@ async fn busy_draft_prevents_the_entire_batch_and_retry_clears_both_panes() -> A
 }
 
 #[tokio::test]
+async fn remote_settings_and_private_qr_render_in_both_languages() -> AppResult<()> {
+    use remote::Input;
+    let (engine, _) = fixture().await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.tab = Tab::Settings;
+    app.settings.section = settings::Section::Remote;
+    app.engine = Some(engine.clone());
+    assert!(app.remote.handle.is_none());
+    let server = Arc::new(
+        remote_control::RemoteControlHandle::start(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            engine,
+            Arc::new(storage::InMemorySecretStore::default()),
+        )
+        .await?,
+    );
+    let mode = RemoteAccessMode::LoopbackOnly {
+        port: server.local_addr().port(),
+    };
+    app.remote = remote::State::new(mode);
+    app.remote.handle = Some(server.clone());
+    for (lang, shot) in [
+        (UiLanguage::English, "remote-en"),
+        (UiLanguage::Ukrainian, "remote-uk"),
+    ] {
+        app.settings.values.ui_language = lang;
+        capture(&app, 1320, 900, shot)?;
+        let show = app.update(Msg::Remote(Input::ToggleQr));
+        let _ = app.update(result_of(show).await?);
+        assert!(app.remote.qr.is_some());
+        // Exercise the full software compositor without writing a pairing image to disk.
+        capture(&app, 1060, 900, "")?;
+        let _ = app.update(Msg::Remote(Input::ToggleQr));
+        assert!(app.remote.qr.is_none());
+    }
+    server.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn settings_sections_render_and_changes_survive_reload() -> AppResult<()> {
     use settings::{Input, Section};
     let (engine, selection) = fixture().await?;
@@ -2871,6 +2948,7 @@ async fn settings_sections_render_and_changes_survive_reload() -> AppResult<()> 
         (Section::Accounts, "accounts"),
         (Section::Routing, "routing"),
         (Section::Agents, "agents"),
+        (Section::Remote, "remote"),
         (Section::Storage, "storage"),
     ] {
         let _ = app.update(Msg::Settings(Input::Section(section)));

@@ -106,6 +106,7 @@ pub struct Data {
     pub models: HashMap<AgentId, Vec<ModelDescriptor>>,
     pub draft_previews: HashMap<ChatId, String>,
     pub restored: HashMap<ChatId, ChatDraft>,
+    pub versions: HashMap<ChatId, orchestrator::DraftVersion>,
     pub history: HashMap<ChatId, Vec<Arc<ChatMessage>>>,
     pub attachments: HashMap<MessageId, Vec<crate::attachments::Card>>,
     pub code: HashMap<MessageId, Vec<(String, Arc<str>)>>,
@@ -324,13 +325,13 @@ impl Data {
 
     #[cfg(test)]
     pub async fn load(engine: &MeshOrchestrator, selected: Selection) -> AppResult<Self> {
-        Self::load_except(engine, selected, &HashSet::new()).await
+        Self::load_except(engine, selected, &HashMap::new()).await
     }
 
     pub async fn load_except(
         engine: &MeshOrchestrator,
         mut selected: Selection,
-        editors: &HashSet<ChatId>,
+        editors: &HashMap<ChatId, u64>,
     ) -> AppResult<Self> {
         let graph = engine.graph_snapshot(GraphScope::AllProjects).await?;
         selected.project = selected
@@ -345,8 +346,10 @@ impl Data {
             .agent
             .filter(|id| agents.clone().any(|n| n.agent.id == *id))
             .or_else(|| agents.next().map(|n| n.agent.id));
+        let (draft_previews, versions) = engine.draft_directory().await?;
         let mut data = Self {
-            draft_previews: engine.draft_previews().await?.into_iter().collect(),
+            draft_previews,
+            versions,
             agent_index: graph
                 .nodes
                 .iter()
@@ -389,8 +392,12 @@ impl Data {
                     .insert(peer, engine.load_cached_models(peer).await?);
             }
             for id in [selected.chat, selected.split].into_iter().flatten() {
-                if !editors.contains(&id) {
-                    data.restored.insert(id, engine.load_draft(id).await?);
+                if editors.get(&id).is_none_or(|rev| {
+                    *rev < data.versions.get(&id).copied().unwrap_or_default().revision
+                }) {
+                    let (version, draft) = engine.draft_snapshot(id).await?;
+                    data.versions.insert(id, version);
+                    data.restored.insert(id, draft);
                 }
                 data.history.insert(
                     id,

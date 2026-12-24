@@ -32,10 +32,30 @@ pub enum FontScale {
     Large,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteAccessMode {
+    #[default]
+    Disabled,
+    LoopbackOnly {
+        port: u16,
+    },
+    Lan {
+        port: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RemoteControlSettings {
+    pub mode: RemoteAccessMode,
+}
+
 /// Only non-credential preferences belong here. Instructions go to every agent.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub remote_control: RemoteControlSettings,
     pub ui_language: UiLanguage,
     pub send_shortcut: SendShortcut,
     pub theme_preset: ThemePreset,
@@ -47,6 +67,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            remote_control: RemoteControlSettings::default(),
             ui_language: UiLanguage::default(),
             send_shortcut: SendShortcut::default(),
             theme_preset: ThemePreset::default(),
@@ -59,6 +80,12 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn validate(&self) -> AppResult<()> {
+        if matches!(
+            self.remote_control.mode,
+            RemoteAccessMode::LoopbackOnly { port: 0 } | RemoteAccessMode::Lan { port: 0 }
+        ) {
+            return Err(AppError::Validation("Use a port from 1 to 65535.".into()));
+        }
         if matches!(self.default_edge_mode, EdgeMode::Auto { max_hops: 0 }) {
             return Err(AppError::Validation("Max hops must be 1–255".into()));
         }

@@ -2,12 +2,14 @@ use super::*;
 use crate::settings::{Input, Section};
 use iced::widget::{column, Space};
 
-const SECTIONS: [(Section, &str, Icon); 6] = [
+mod access;
+const SECTIONS: [(Section, &str, Icon); 7] = [
     (Section::General, "General & Input", Icon::Settings),
     (Section::Appearance, "Appearance", Icon::Split),
     (Section::Accounts, "Accounts & Models", Icon::Chat),
     (Section::Routing, "Routing & Permissions", Icon::Graph),
     (Section::Agents, "Agents & Projects", Icon::Folder),
+    (Section::Remote, "Remote Control", Icon::Inbox),
     (Section::Storage, "Storage & Data", Icon::Logs),
 ];
 
@@ -120,6 +122,7 @@ impl App {
             Section::Accounts => self.account_preferences(),
             Section::Routing => self.routing_preferences(),
             Section::Agents => self.agent_preferences(),
+            Section::Remote => self.remote_preferences(),
             Section::Storage => self.storage_preferences(),
         };
         let mut head = row![title(heading, 24), horizontal_space()].align_y(Center);

@@ -135,13 +135,15 @@ impl MeshOrchestrator {
     /// another run, or substitute a different answer for an approved one.
     pub async fn handoff(
         &self,
-        source_chat: ChatId,
+        composer: impl Into<crate::DraftKey>,
         target: AgentId,
         target_chat: Option<ChatId>,
         instruction: &str,
         files: Vec<core_domain::Attachment>,
         approved: Option<(MessageId, EdgeId)>,
     ) -> AppResult<ChatId> {
+        let composer = composer.into();
+        let source_chat = composer.chat;
         crate::validate_text(instruction)?;
         core_domain::validate_attachments(&files)?;
         let mut state = self.state.lock().await;
@@ -228,7 +230,7 @@ impl MeshOrchestrator {
             agent,
             chat,
             crate::runs::UserInput {
-                composer: Some(source_chat),
+                composer: Some(composer),
                 prompt,
                 files,
             },

@@ -146,6 +146,12 @@ pub trait MeshRepository: Send + Sync {
         message: MessageId,
         ordinal: u32,
     ) -> AppResult<Option<Vec<u8>>>;
+    async fn attachment_index(&self, chat: ChatId) -> AppResult<Vec<core_domain::AttachmentInfo>>;
+    async fn attachment_preview(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<AttachmentPreview>;
     async fn attachment_previews(
         &self,
         chat: ChatId,

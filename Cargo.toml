@@ -1,10 +1,12 @@
 [workspace]
 members = [
+    "crates/attachment-codec",
     "crates/core-domain",
     "crates/telemetry",
     "crates/storage",
     "crates/providers",
     "crates/orchestrator",
+    "crates/remote-control",
     "crates/ui-iced",
 ]
 resolver = "2"
@@ -21,6 +23,13 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+attachment-codec = { path = "crates/attachment-codec" }
+percent-encoding = "2"
+remote-control = { path = "crates/remote-control" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"] }
+qrcode = { version = "0.14", default-features = false }
+subtle = { version = "2.6", default-features = false }
+if-addrs = "0.14"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }

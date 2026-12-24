@@ -255,6 +255,22 @@ impl Action {
         path: PathBuf,
         lang: UiLanguage,
     ) -> AppResult<Effect> {
+        self.run_checked(e, path, lang, &HashMap::new()).await
+    }
+
+    pub async fn run_checked(
+        self,
+        e: MeshOrchestrator,
+        path: PathBuf,
+        lang: UiLanguage,
+        versions: &HashMap<ChatId, u64>,
+    ) -> AppResult<Effect> {
+        let key = |id| {
+            versions.get(&id).map_or_else(
+                || orchestrator::DraftKey::from(id),
+                |rev| orchestrator::DraftKey::at(id, *rev),
+            )
+        };
         use Action::*;
         match self {
             RenameGroup(key, name) => e.rename_group(&key, &name).await?,
@@ -311,7 +327,8 @@ impl Action {
             }
             Rename(id, name) => e.rename_chat(id, &name).await?,
             DiscardDrafts(ids) => {
-                e.discard_drafts(&ids).await?;
+                e.discard_checked(&ids.iter().copied().map(key).collect::<Vec<_>>())
+                    .await?;
                 return Ok(Effect::DraftsDiscarded);
             }
             Delete(entity) => match entity {
@@ -383,13 +400,13 @@ impl Action {
                 return Ok(Effect::HealthChecked(id, health));
             }
             Send(id, prompt, files) => {
-                e.send_with_attachments(id, &prompt, files).await?;
+                e.send_with_attachments(key(id), &prompt, files).await?;
                 return Ok(Effect::Sent(id, prompt, None));
             }
             Handoff(source, prompt, files, transfer) => {
                 let id = e
                     .handoff(
-                        source,
+                        key(source),
                         transfer.agent,
                         transfer.chat,
                         &transfer.instruction,

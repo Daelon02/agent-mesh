@@ -2,6 +2,8 @@
 //! run cancellation, pending approvals and the broadcast channel.
 
 mod catalog;
+mod drafts;
+pub use drafts::{DraftKey, DraftVersion};
 mod events;
 mod registry;
 mod routing;
@@ -32,6 +34,7 @@ pub struct MeshOrchestrator {
     repo: Arc<dyn MeshRepository>,
     factory: Arc<dyn ProviderFactory>,
     events: broadcast::Sender<OrchestratorEvent>,
+    drafts: Arc<Mutex<HashMap<ChatId, DraftVersion>>>,
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
 }
@@ -76,6 +79,7 @@ impl MeshOrchestrator {
             repo,
             factory,
             events,
+            drafts: Arc::default(),
             state: Arc::default(),
             changed: Arc::default(),
         }

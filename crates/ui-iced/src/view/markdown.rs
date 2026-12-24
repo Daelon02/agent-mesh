@@ -1,6 +1,6 @@
 //! Markdown blocks own their inline data. Rebuilding an Iced view only
 //! shares the buffers; parsing, shaping and highlighting have separate lifetimes.
-use super::selectable::{selectable, Rich, Run};
+use super::selectable::{formula, selectable, Join, Rich, Run};
 use super::*;
 use iced::widget::column;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -20,13 +20,14 @@ fn parser(input: &str) -> Parser<'_> {
 struct Paragraph {
     heading: Option<HeadingLevel>,
     marker: Option<String>,
+    label: Option<Arc<Rich>>,
     depth: usize,
     parts: Vec<Run>,
     inline: Vec<Inline>,
 }
 enum Inline {
     Text(Arc<Rich>),
-    Math(math::Expr),
+    Math(Arc<Rich>, math::Expr),
 }
 impl Paragraph {
     fn finish_text(&mut self) {
@@ -37,6 +38,12 @@ impl Paragraph {
     }
     fn finish(&mut self) -> Self {
         self.finish_text();
+        self.label = self.marker.as_ref().map(|marker| {
+            Rich::new(vec![Run {
+                color: Some(if marker == "☑" { ACCENT } else { MUTED }),
+                ..Run::plain(marker.clone())
+            }])
+        });
         std::mem::take(self)
     }
 }
@@ -57,7 +64,7 @@ impl Table {
                     .iter()
                     .map(|part| match part {
                         Inline::Text(r) => r.parts.iter().map(|s| s.value.chars().count()).sum(),
-                        Inline::Math(_) => 16,
+                        Inline::Math(..) => 16,
                     })
                     .sum();
                 *w = w.max((len as f32 * 8.5 + 26.).min(320.));
@@ -77,6 +84,7 @@ enum Block {
     Math {
         source: Arc<str>,
         expr: math::Expr,
+        latex: Arc<Rich>,
     },
     Quote(Vec<Block>),
     Table(Table),
@@ -176,6 +184,9 @@ fn parse(input: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::TableCell) => {
                 if let Some(row) = table.rows.last_mut() {
+                    if p.parts.is_empty() && p.inline.is_empty() {
+                        p.inline.push(Inline::Text(Rich::plain("")));
+                    }
                     row.push(p.finish());
                 }
                 continue;
@@ -263,13 +274,17 @@ fn parse(input: &str) -> Vec<Block> {
             }
             Event::InlineMath(s) => {
                 p.finish_text();
-                p.inline.push(Inline::Math(math::parse(&s)));
+                p.inline.push(Inline::Math(
+                    Rich::plain(&format!("${s}$")),
+                    math::parse(&s),
+                ));
                 continue;
             }
             Event::DisplayMath(s) if table.alignment.is_empty() => {
                 flush(&mut blocks, &mut p);
                 blocks.push(Block::Math {
                     expr: math::parse(&s),
+                    latex: Rich::plain(&format!("$${s}$$")),
                     source: s.into_string().into(),
                 });
                 continue;
@@ -335,36 +350,38 @@ fn copy(label: &str, value: &Arc<str>) -> Ui<'static> {
     .into()
 }
 
-fn paragraph(p: &Paragraph) -> Ui<'static> {
+fn paragraph(p: &Paragraph, join: Join) -> Ui<'static> {
     let size = match p.heading {
         Some(HeadingLevel::H1) => 23,
         Some(HeadingLevel::H2) => 20,
         Some(_) => 17,
         None => 15,
     };
-    let part = |piece: &Inline| match piece {
-        Inline::Text(r) => selectable(r, size),
-        Inline::Math(expr) => math::render(expr, size),
+    let part = |(i, piece): (usize, &Inline)| {
+        let join = if i > 0 {
+            Join::Inline
+        } else if p.label.is_some() {
+            Join::Space
+        } else {
+            join
+        };
+        match piece {
+            Inline::Text(r) => selectable(r, size, join),
+            Inline::Math(source, expr) => formula(source, math::render(expr, size), join),
+        }
     };
     let content: Ui<'static> = match &p.inline[..] {
-        [one] => part(one),
-        many => iced::widget::row(many.iter().map(part))
+        [one] => part((0, one)),
+        many => iced::widget::row(many.iter().enumerate().map(part))
             .align_y(Center)
             .wrap()
             .into(),
     };
-    if let Some(marker) = &p.marker {
-        row![
-            text(marker.clone())
-                .size(15)
-                .shaping(text::Shaping::Advanced)
-                .color(if marker == "☑" { ACCENT } else { MUTED })
-                .line_height(text::LineHeight::Relative(1.5)),
-            content
-        ]
-        .padding(iced::Padding::default().left(6. + 16. * p.depth.min(8) as f32))
-        .spacing(10)
-        .into()
+    if let Some(marker) = &p.label {
+        row![selectable(marker, 15, Join::Item(p.depth)), content]
+            .padding(iced::Padding::default().left(6. + 16. * p.depth.min(8) as f32))
+            .spacing(10)
+            .into()
     } else {
         content
     }
@@ -384,13 +401,21 @@ fn table_view(table: &Table) -> Ui<'static> {
             .iter()
             .zip(widths)
             .zip(&table.alignment)
-            .map(|((p, w), align)| {
+            .enumerate()
+            .map(|(j, ((p, w), align))| {
                 let align = match align {
                     Alignment::Center => iced::alignment::Horizontal::Center,
                     Alignment::Right => iced::alignment::Horizontal::Right,
                     _ => iced::alignment::Horizontal::Left,
                 };
-                container(paragraph(p))
+                let join = if j > 0 {
+                    Join::Cell
+                } else if i > 0 {
+                    Join::Line
+                } else {
+                    Join::Block
+                };
+                container(paragraph(p, join))
                     .width(*w)
                     .align_x(align)
                     .padding([8, 10])
@@ -415,7 +440,7 @@ fn render(lang: UiLanguage, blocks: &[Block]) -> Ui<'static> {
     for block in blocks {
         let item: Ui<'static> = match block {
             Block::Rule => iced::widget::horizontal_rule(8).into(),
-            Block::Text(p) => paragraph(p),
+            Block::Text(p) => paragraph(p, Join::Block),
             Block::Code {
                 language,
                 body,
@@ -438,7 +463,9 @@ fn render(lang: UiLanguage, blocks: &[Block]) -> Ui<'static> {
                 ]
                 .align_y(Center)
                 .padding([5, 12]);
-                let lines = horizontal(container(selectable(highlighted, 14)).padding([10, 15]));
+                let lines = horizontal(
+                    container(selectable(highlighted, 14, Join::Block)).padding([10, 15]),
+                );
                 container(column![header, iced::widget::horizontal_rule(1), lines])
                     .style(|_| panel(PANEL))
                     .width(Fill)
@@ -450,8 +477,12 @@ fn render(lang: UiLanguage, blocks: &[Block]) -> Ui<'static> {
             ]
             .into(),
             Block::Table(table) => table_view(table),
-            Block::Math { source, expr } => {
-                let value = math::render(expr, 19);
+            Block::Math {
+                source,
+                expr,
+                latex,
+            } => {
+                let value = formula(latex, math::render(expr, 19), Join::Block);
                 let label = lang.tr("Copy LaTeX");
                 container(column![
                     container(copy(label, source)).align_right(Fill),
@@ -482,7 +513,7 @@ impl ParsedMessage {
     }
     pub fn view(&self, lang: UiLanguage) -> Ui<'static> {
         match &self.0 {
-            Kind::Plain(content) => selectable(content, 15),
+            Kind::Plain(content) => selectable(content, 15, Join::Block),
             Kind::Markdown(blocks) => render(lang, blocks),
         }
     }
@@ -649,7 +680,7 @@ mod tests {
         let blocks =
             parse("````md\n```\n$x$\n```\n````\n\n\\[\\frac{a}{b}\\]\n\n\\(\\alpha\\) and $y$");
         assert!(
-            matches!(&blocks[..],[Block::Code{body,..},Block::Math{source,..},Block::Text(p)] if &**body=="```\n$x$\n```\n" && &**source==r"\frac{a}{b}"&&p.inline.iter().filter(|v|matches!(v,Inline::Math(_))).count()==2)
+            matches!(&blocks[..],[Block::Code{body,..},Block::Math{source,..},Block::Text(p)] if &**body=="```\n$x$\n```\n" && &**source==r"\frac{a}{b}"&&p.inline.iter().filter(|v|matches!(v,Inline::Math(..))).count()==2)
         );
     }
     #[test]

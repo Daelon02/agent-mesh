@@ -370,10 +370,6 @@ impl MeshOrchestrator {
         self.repo.draft_previews().await
     }
 
-    pub async fn discard_drafts(&self, chats: &[ChatId]) -> AppResult<()> {
-        self.repo.discard_drafts(chats).await
-    }
-
     pub async fn load_draft(&self, id: ChatId) -> AppResult<core_domain::ChatDraft> {
         self.repo.load_draft(id).await
     }
@@ -385,7 +381,7 @@ impl MeshOrchestrator {
         text: &str,
         files: Option<&[core_domain::Attachment]>,
     ) -> AppResult<()> {
-        self.repo.save_draft(id, text, files).await
+        self.update_draft(id.into(), text, files).await.map(|_| ())
     }
 
     pub async fn list_messages(&self, id: ChatId) -> AppResult<Vec<ChatMessage>> {

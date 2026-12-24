@@ -22,8 +22,12 @@ pub enum AppError {
     Auth(String),
     #[error("provider error: {0}")]
     Provider(String),
+    #[error("remote control: {0}")]
+    RemoteControl(String),
     #[error("{0}")]
     Attachment(&'static str),
     #[error("operation cancelled")]
     Cancelled,
+    #[error("Draft changed on another device.")]
+    DraftConflict,
 }

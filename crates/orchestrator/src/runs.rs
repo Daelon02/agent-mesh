@@ -16,7 +16,7 @@ const CHANNEL_SIZE: usize = 32;
 const CANCEL_GRACE: Duration = Duration::from_secs(20);
 
 pub(super) struct UserInput {
-    pub composer: Option<ChatId>,
+    pub composer: Option<crate::DraftKey>,
     pub prompt: String,
     pub files: Vec<Attachment>,
 }
@@ -62,6 +62,21 @@ impl MeshOrchestrator {
         self.repo.attachment_image(message, ordinal).await
     }
 
+    pub async fn attachment_index(
+        &self,
+        chat: ChatId,
+    ) -> AppResult<Vec<core_domain::AttachmentInfo>> {
+        self.repo.attachment_index(chat).await
+    }
+
+    pub async fn attachment_preview(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<AttachmentPreview> {
+        self.repo.attachment_preview(message, ordinal).await
+    }
+
     pub async fn attachment_previews(
         &self,
         chat: ChatId,
@@ -71,31 +86,51 @@ impl MeshOrchestrator {
 
     pub async fn send_with_attachments(
         &self,
-        chat_id: ChatId,
+        composer: impl Into<crate::DraftKey>,
         prompt: &str,
         files: Vec<Attachment>,
     ) -> AppResult<RunId> {
-        validate_attachments(&files)?;
+        let composer = composer.into();
+        self.send_direct(
+            composer.chat,
+            UserInput {
+                composer: Some(composer),
+                prompt: prompt.into(),
+                files,
+            },
+        )
+        .await
+    }
+
+    /// Standalone API messages have no draft to consume.
+    pub async fn send_remote_message(
+        &self,
+        chat_id: ChatId,
+        prompt: String,
+        files: Vec<Attachment>,
+    ) -> AppResult<RunId> {
+        self.send_direct(
+            chat_id,
+            UserInput {
+                composer: None,
+                prompt,
+                files,
+            },
+        )
+        .await
+    }
+
+    async fn send_direct(&self, chat_id: ChatId, input: UserInput) -> AppResult<RunId> {
+        validate_attachments(&input.files)?;
         let mut state = self.state.lock().await;
         if state.active.contains_key(&chat_id) {
             return Err(busy());
         }
         let chat = self.get_chat(chat_id).await?;
         let agent = self.get_agent(chat.agent_id).await?;
-        self.start(
-            &mut state,
-            agent,
-            chat,
-            UserInput {
-                composer: Some(chat_id),
-                prompt: prompt.into(),
-                files,
-            },
-            MessageOrigin::Direct,
-            0,
-        )
-        .await?
-        .ok_or_else(|| AppError::Storage("direct message was not inserted".into()))
+        self.start(&mut state, agent, chat, input, MessageOrigin::Direct, 0)
+            .await?
+            .ok_or_else(|| AppError::Storage("direct message was not inserted".into()))
     }
 
     pub async fn cancel_run(&self, chat_id: ChatId) -> AppResult<()> {
@@ -159,8 +194,7 @@ impl MeshOrchestrator {
             created_at: now_ms()?,
         };
         if !self
-            .repo
-            .commit_input(&input, &records, user.composer)
+            .commit_composer(&input, &records, user.composer)
             .await?
         {
             return Ok(None);

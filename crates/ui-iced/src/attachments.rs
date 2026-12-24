@@ -1,123 +1,13 @@
 use super::*;
-use image::{DynamicImage, ImageFormat, RgbaImage};
-use std::{
-    fs::File,
-    io::{Cursor, Read},
-    path::Path,
-};
-
-const MAX_PIXELS: u64 = 32_000_000;
-const MAX_DIMENSION: u32 = 16_384;
-const MAX_XML_BYTES: usize = 4 * 1024 * 1024;
-const IMAGE_ERROR: &str = "Cannot decode this image. Try a PNG or JPEG under 32 megapixels.";
-const DOC_ERROR: &str = "Cannot read this document. Use a text PDF, DOCX or UTF-8 file.";
-const SIZE_ERROR: &str = "Choose files up to 12 MiB in total.";
+pub(super) use attachment_codec::decode;
+#[cfg(test)]
+use attachment_codec::DOC_ERROR;
+use attachment_codec::{dimensions, picture, IMAGE_ERROR, SIZE_ERROR};
+use image::{DynamicImage, RgbaImage};
+use std::{fs::File, io::Read, path::Path};
 
 fn invalid(reason: &str) -> AppError {
     AppError::Validation(reason.into())
-}
-
-fn dimensions(w: u32, h: u32) -> AppResult<()> {
-    if w == 0 || h == 0 || w.max(h) > MAX_DIMENSION || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(invalid(IMAGE_ERROR));
-    }
-    Ok(())
-}
-
-fn picture(
-    name: String,
-    image: DynamicImage,
-    original: Option<(Vec<u8>, ImageFormat)>,
-) -> AppResult<Attachment> {
-    let small = image.thumbnail(PREVIEW_SIDE, PREVIEW_SIDE).to_rgba8();
-    let mut preview = RgbaImage::new(PREVIEW_SIDE, PREVIEW_SIDE);
-    image::imageops::replace(
-        &mut preview,
-        &small,
-        ((PREVIEW_SIDE - small.width()) / 2).into(),
-        ((PREVIEW_SIDE - small.height()) / 2).into(),
-    );
-    let (size, body) = match original {
-        Some((bytes, ImageFormat::Jpeg)) => (bytes.len(), AttachmentBody::Jpeg(bytes.into())),
-        Some((bytes, ImageFormat::Png)) => (bytes.len(), AttachmentBody::Png(bytes.into())),
-        other => {
-            // A screenshot, BMP, WebP or first GIF frame becomes a portable PNG.
-            let mut buf = Cursor::new(Vec::new());
-            image
-                .write_to(&mut buf, ImageFormat::Png)
-                .map_err(|_| invalid(IMAGE_ERROR))?;
-            let png = buf.into_inner();
-            if png.len() > MAX_ATTACHMENT_BYTES {
-                return Err(invalid(SIZE_ERROR));
-            }
-            match other {
-                Some((bytes, _)) => (
-                    bytes.len(),
-                    AttachmentBody::ConvertedImage {
-                        png: png.into(),
-                        original: bytes.into(),
-                    },
-                ),
-                None => (png.len(), AttachmentBody::Png(png.into())),
-            }
-        }
-    };
-    Ok(Attachment {
-        preview: AttachmentPreview {
-            name,
-            size: size as u32,
-            thumbnail: Some(preview.into_raw().into()),
-        },
-        body,
-    })
-}
-
-fn docx(bytes: &[u8]) -> AppResult<String> {
-    use quick_xml::events::Event;
-    let bad = || invalid(DOC_ERROR);
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| bad())?;
-    let doc = archive.by_name("word/document.xml").map_err(|_| bad())?;
-    let mut xml = Vec::new();
-    doc.take(MAX_XML_BYTES as u64 + 1).read_to_end(&mut xml)?;
-    if xml.len() > MAX_XML_BYTES {
-        return Err(invalid("Word document is too large."));
-    }
-    let mut reader = quick_xml::Reader::from_reader(xml.as_slice());
-    let mut in_text = false;
-    let mut out = String::new();
-    loop {
-        match reader.read_event().map_err(|_| bad())? {
-            Event::Start(e) if e.name().as_ref() == b"w:t" => in_text = true,
-            Event::End(e) if e.name().as_ref() == b"w:t" => in_text = false,
-            Event::End(e) if e.name().as_ref() == b"w:p" => out.push('\n'),
-            Event::Empty(e) if e.name().as_ref() == b"w:br" => out.push('\n'),
-            Event::Empty(e) if e.name().as_ref() == b"w:tab" => out.push('\t'),
-            Event::Text(e) if in_text => out.push_str(&e.xml_content().map_err(|_| bad())?),
-            Event::GeneralRef(e) if in_text => {
-                let entity = format!("&{};", e.decode().map_err(|_| bad())?);
-                out.push_str(&quick_xml::escape::unescape(&entity).map_err(|_| bad())?);
-            }
-            Event::DocType(_) => return Err(bad()),
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-pub(super) fn decode(bytes: &[u8], format: ImageFormat) -> AppResult<DynamicImage> {
-    let reader = || image::io::Reader::with_format(Cursor::new(bytes), format);
-    let (w, h) = reader()
-        .into_dimensions()
-        .map_err(|_| invalid(IMAGE_ERROR))?;
-    dimensions(w, h)?;
-    let mut decoder = reader();
-    let mut limits = image::io::Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(192 * 1024 * 1024);
-    decoder.limits(limits);
-    decoder.decode().map_err(|_| invalid(IMAGE_ERROR))
 }
 
 pub(super) fn load(path: &Path) -> AppResult<Attachment> {
@@ -133,53 +23,7 @@ pub(super) fn load(path: &Path) -> AppResult<Attachment> {
     File::open(path)?
         .take(MAX_ATTACHMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_ATTACHMENT_BYTES {
-        return Err(invalid(SIZE_ERROR));
-    }
-    if let Ok(format) = image::guess_format(&bytes) {
-        let decoded = decode(&bytes, format)?;
-        return picture(name, decoded, Some((bytes, format)));
-    }
-    let size = bytes.len() as u32;
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let content = match ext.as_str() {
-        "pdf" if bytes.starts_with(b"%PDF-") => {
-            pdf_extract::extract_text_from_mem(&bytes).map_err(|_| invalid(DOC_ERROR))?
-        }
-        "docx" => docx(&bytes)?,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "pdf" => {
-            return Err(invalid("Invalid image or PDF."))
-        }
-        _ => String::from_utf8(std::mem::take(&mut bytes)).map_err(|_| invalid(DOC_ERROR))?,
-    };
-    if content.trim().is_empty()
-        || content
-            .chars()
-            .any(|c| c.is_control() && !c.is_whitespace())
-    {
-        return Err(invalid(
-            "No readable text found. For a scan, attach a screenshot instead.",
-        ));
-    }
-    Ok(Attachment {
-        preview: AttachmentPreview {
-            name,
-            size,
-            thumbnail: None,
-        },
-        body: if bytes.is_empty() {
-            AttachmentBody::Text(content.into())
-        } else {
-            AttachmentBody::Document {
-                text: content.into(),
-                original: bytes.into(),
-            }
-        },
-    })
+    attachment_codec::attachment(name, bytes)
 }
 
 fn read_files(paths: Vec<PathBuf>) -> AppResult<Vec<Attachment>> {

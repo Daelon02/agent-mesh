@@ -63,14 +63,22 @@ impl App {
             route(Icon::Inbox, lang.tr("Inbox"), Tab::Inbox, count),
             route(Icon::Graph, lang.tr("Graph"), Tab::Graph, 0),
             vertical_space(),
-            route(Icon::Logs, lang.tr("Logs"), Tab::Logs, 0),
-            route(
-                Icon::Settings,
-                lang.tr("Settings · Ctrl+,"),
-                Tab::Settings,
-                0
-            )
         ]
+        .push_maybe(self.remote.running().map(|_| {
+            tooltip(
+                container(inbox::dot(ACCENT)).center_x(Fill),
+                text(lang.tr("Remote Control is running")).size(13),
+                tooltip::Position::Right,
+            )
+            .style(|_| panel(PANEL))
+        }))
+        .push(route(Icon::Logs, lang.tr("Logs"), Tab::Logs, 0))
+        .push(route(
+            Icon::Settings,
+            lang.tr("Settings · Ctrl+,"),
+            Tab::Settings,
+            0,
+        ))
         .spacing(8)
         .padding([8, 0]);
         container(items)

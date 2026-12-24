@@ -671,6 +671,46 @@ impl MeshRepository for SqliteRepository {
         self.write_edge(value, EdgeWrite::Update).await
     }
 
+    async fn attachment_index(&self, chat: ChatId) -> AppResult<Vec<core_domain::AttachmentInfo>> {
+        use sqlx::Row;
+        sqlx::query(
+            "SELECT a.message_id, a.ordinal, a.name, a.size, a.thumbnail IS NOT NULL AS is_image
+             FROM messages m JOIN message_attachments a ON m.id = a.message_id
+             WHERE m.chat_id = ? ORDER BY m.created_at, m.id, a.ordinal",
+        )
+        .bind(chat.to_string())
+        .try_map(|row| {
+            Ok(core_domain::AttachmentInfo {
+                message: MessageId(codec::id(&row, "message_id")?),
+                ordinal: row.try_get("ordinal")?,
+                name: row.try_get("name")?,
+                size: row.try_get("size")?,
+                is_image: row.try_get("is_image")?,
+            })
+        })
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn attachment_preview(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<AttachmentPreview> {
+        sqlx::query(
+            "SELECT message_id, name, size, thumbnail FROM message_attachments
+             WHERE message_id=? AND ordinal=?",
+        )
+        .bind(message.to_string())
+        .bind(ordinal)
+        .try_map(codec::preview)
+        .fetch_one(&self.pool)
+        .await
+        .map(|(_, preview)| preview)
+        .map_err(db)
+    }
+
     async fn attachment_previews(
         &self,
         chat: ChatId,

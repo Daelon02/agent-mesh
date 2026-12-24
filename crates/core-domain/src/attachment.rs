@@ -1,10 +1,19 @@
-use crate::{AppError, AppResult};
+use crate::{AppError, AppResult, MessageId};
 use std::sync::Arc;
 
 pub const MAX_ATTACHMENTS: usize = 6;
 pub const MAX_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const PREVIEW_SIDE: u32 = 96;
+
+/// History listing without any binary payload. Ordinals are local to the message.
+pub struct AttachmentInfo {
+    pub message: MessageId,
+    pub ordinal: u32,
+    pub name: String,
+    pub size: u32,
+    pub is_image: bool,
+}
 
 /// Lightweight chat history metadata. Full images are loaded separately.
 #[derive(Clone)]

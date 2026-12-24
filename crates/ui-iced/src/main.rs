@@ -12,6 +12,7 @@ mod import;
 mod limits;
 mod mission;
 mod palette;
+mod remote;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -65,7 +66,9 @@ enum Tab {
 enum Msg {
     CloseRequested(iced::window::Id),
     SaveDrafts,
-    DraftsSaved(Vec<ChatId>),
+    DraftsSaved(Vec<drafts::Failure>),
+    KeepLocal(ChatId),
+    UseShared(ChatId),
     Ready(Result<(MeshOrchestrator, AppSettings), String>),
     Retry,
     Loaded(Result<Arc<Data>, String>),
@@ -92,6 +95,7 @@ enum Msg {
     ReviewDrafts(drafts::Scope),
     Expand(ChatGroup, bool),
     Settings(settings::Input),
+    Remote(remote::Input),
     ChooseGroup(ChatGroup),
     Pin(ChatId, bool),
     SetModel(ChatId, Option<ModelId>),
@@ -200,6 +204,7 @@ struct App {
     diagnostics: Arc<Diagnostics>,
     log_lines: Arc<String>,
     settings: settings::State,
+    remote: remote::State,
 }
 fn error(err: AppError) -> String {
     tracing::warn!("Application action failed");
@@ -251,6 +256,7 @@ impl App {
             diagnostics: Arc::default(),
             log_lines: Arc::default(),
             settings: settings::State::new(AppSettings::default()),
+            remote: remote::State::new(RemoteAccessMode::Disabled),
         };
         let task = app.init();
         (app, task)
@@ -283,6 +289,15 @@ impl App {
             }),
         );
         let events = Subscription::batch([events, close, self.autosave.subscription()]);
+        let events = if self.remote_visible() && self.remote.running().is_some() {
+            Subscription::batch([
+                events,
+                iced::time::every(std::time::Duration::from_secs(1))
+                    .map(|_| Msg::Remote(remote::Input::Tick)),
+            ])
+        } else {
+            events
+        };
         let events = if self.agent_menu.is_some()
             || matches!(
                 self.form.as_ref().map(|f| &f.dialog),
@@ -336,7 +351,12 @@ impl App {
         }
         self.loading = true;
         let s = self.selection;
-        let editors = self.feed.editors.keys().copied().collect();
+        let editors = self
+            .feed
+            .editors
+            .keys()
+            .map(|&id| (id, self.autosave.revision(id)))
+            .collect();
         Task::perform(
             async move {
                 Data::load_except(&e, s, &editors)
@@ -409,12 +429,25 @@ impl App {
         let pending = composers
             .first()
             .and_then(|_| self.autosave.before_commit());
+        let versions = composers
+            .iter()
+            .map(|&id| (id, self.autosave.revision(id)))
+            .collect::<HashMap<_, _>>();
         Task::perform(
             async move {
                 if let Some(write) = pending {
-                    write.await;
+                    if write
+                        .await
+                        .iter()
+                        .any(|issue| versions.contains_key(&issue.id))
+                    {
+                        return Err("Draft changed on another device.".into());
+                    }
                 }
-                action.run(e, path, lang).await.map_err(error)
+                action
+                    .run_checked(e, path, lang, &versions)
+                    .await
+                    .map_err(error)
             },
             move |r| Msg::Done(r, dialog, Arc::clone(&composers)),
         )
@@ -444,6 +477,9 @@ impl App {
             _ => None,
         };
         let task = self.dispatch(msg);
+        if !self.remote_visible() {
+            self.remote.qr = None;
+        }
         if let Some(id) = edited {
             if self.nav.checked_drafts.contains(&id) && self.draft_preview(id).is_none() {
                 self.nav.checked_drafts.remove(&id);
@@ -463,11 +499,25 @@ impl App {
         match msg {
             Msg::CloseRequested(id) => self.autosave.close(id),
             Msg::SaveDrafts => return self.save_drafts(),
-            Msg::DraftsSaved(failed) => self.drafts_saved(failed),
+            Msg::DraftsSaved(failed) => return self.drafts_saved(failed),
+            Msg::KeepLocal(id) => return self.resolve_draft(id, true),
+            Msg::UseShared(id) => return self.resolve_draft(id, false),
+            Msg::Event(Some(Event::DraftChanged { chat_id, revision })) => {
+                if self.autosave.revision(chat_id) < revision
+                    && !self.busy_composers.contains(&chat_id)
+                {
+                    return self.reload();
+                }
+            }
             Msg::Ready(Ok((e, settings))) => {
                 self.graph.set_default(settings.default_edge_mode);
+                let mode = settings.remote_control.mode;
+                self.remote = remote::State::new(mode);
                 self.settings = settings::State::new(settings);
                 self.engine = Some(e);
+                if mode != RemoteAccessMode::Disabled {
+                    return Task::batch([self.reload(), self.remote_update(remote::Input::Apply)]);
+                }
                 return self.reload();
             }
             Msg::Retry => {
@@ -790,6 +840,7 @@ impl App {
                 self.nav.expanded.insert(key, opened);
             }
             Msg::Settings(input) => return self.settings_update(input),
+            Msg::Remote(input) => return self.remote_update(input),
             Msg::ChooseGroup(group) => {
                 if let Some(form) = self.form.as_mut() {
                     let new_folder = matches!(&group,ChatGroup::Folder(name) if name.is_empty());
@@ -896,6 +947,7 @@ impl App {
                 let draft = self.attachments.drafts.get(&id);
                 let files = draft.map_or(&[][..], |d| d.files.as_slice());
                 if (!prompt.trim().is_empty() || !files.is_empty())
+                    && !self.autosave.conflicts.contains_key(&id)
                     && !draft.is_some_and(|d| d.loading > 0)
                     && !self.nav.saving_models.contains(&id)
                     && !self.feed.data.active(id)

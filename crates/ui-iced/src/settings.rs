@@ -10,6 +10,7 @@ pub enum Section {
     Accounts,
     Routing,
     Agents,
+    Remote,
     Storage,
 }
 
@@ -87,7 +88,7 @@ impl App {
     }
 
     // Only one write at a time. A newer choice supersedes queued intermediate values.
-    fn persist_settings(&mut self) -> Task<Msg> {
+    pub(super) fn persist_settings(&mut self) -> Task<Msg> {
         let Some(engine) = self.engine.clone() else {
             return Task::none();
         };
@@ -150,6 +151,12 @@ impl App {
                 match result {
                     Ok(()) => self.settings.persisted = Arc::unwrap_or_clone(written),
                     Err(e) => {
+                        if self.settings.values.remote_control
+                            != self.settings.persisted.remote_control
+                        {
+                            self.remote.handle = None;
+                            self.remote.qr = None;
+                        }
                         self.settings.values = self.settings.persisted.clone();
                         self.graph
                             .set_default(self.settings.values.default_edge_mode);

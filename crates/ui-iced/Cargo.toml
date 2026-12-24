@@ -11,11 +11,11 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+remote-control.workspace = true
+qrcode.workspace = true
 arboard.workspace = true
 image.workspace = true
-quick-xml.workspace = true
-zip.workspace = true
-pdf-extract.workspace = true
+attachment-codec.workspace = true
 rfd.workspace = true
 tempfile.workspace = true
 unicode-segmentation.workspace = true
@@ -34,6 +34,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["std", "v7"] }
 
 [dev-dependencies]
+zip.workspace = true
 async-trait.workspace = true
 iced_widget = { version = "0.13", default-features = false }
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
