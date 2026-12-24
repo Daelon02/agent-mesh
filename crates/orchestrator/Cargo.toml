@@ -15,4 +15,5 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["std", "v7"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 async-trait.workspace = true

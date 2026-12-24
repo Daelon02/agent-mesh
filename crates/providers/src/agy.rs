@@ -47,6 +47,10 @@ impl Cli {
         cmd
     }
 
+    pub async fn usage(&self) -> AppResult<crate::usage::Usage> {
+        crate::subscription::agy_usage(self.command()).await
+    }
+
     pub async fn models(&self) -> AppResult<Vec<ModelDescriptor>> {
         let output = timeout(
             Duration::from_secs(20),

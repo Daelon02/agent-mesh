@@ -22,6 +22,16 @@ async fn isolated_chrome_exercises_real_dom_and_cdp() -> AppResult<()> {
       <button data-testid="send-button" onclick="send()">Send</button>
       <button data-testid="stop-button" id="halt" hidden onclick="this.hidden=true">Stop</button>
       <script>
+        document.getElementById("prompt-textarea").addEventListener("paste", e => {
+          const [file] = e.clipboardData.files;
+          if (file?.type === "image/png" && file.size === 8) {
+            const remove = document.createElement("button");
+            remove.dataset.testid = "remove-file";
+            remove.innerText = "Remove attachment";
+            document.body.append(remove);
+            e.preventDefault();
+          }
+        });
         function send() {
           const reply = document.createElement("div");
           reply.dataset.messageAuthorRole = "assistant";
@@ -79,7 +89,8 @@ async fn isolated_chrome_exercises_real_dom_and_cdp() -> AppResult<()> {
     let prompt = "Привіт <b>test</b> '\"";
     let sent: bool = tab
         .evaluate(
-            json!({"action":"submit","selectors":s,"model":"b","thread":null,"prompt":prompt}),
+            json!({"action":"submit","selectors":s,"model":"b","thread":null,"prompt":prompt,
+                "images":[{"media_type":"image/png","data":"iVBORw0KGgo="}]}),
         )
         .await?;
     assert!(sent);

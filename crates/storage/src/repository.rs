@@ -1,9 +1,28 @@
 use async_trait::async_trait;
 use core_domain::{
-    AgentConfig, AgentEdge, AgentId, AppResult, AuthChannel, ChatId, ChatMessage, ChatThread,
-    EdgeId, MessageId, ModelDescriptor, NodeId, NodeTarget, ProviderKind, RemoteNodeConfig,
+    AgentConfig, AgentEdge, AgentId, AppResult, AttachmentPreview, AuthChannel, ChatChange,
+    ChatGroup, ChatId, ChatMessage, ChatPreferences, ChatThread, EdgeId, MessageId,
+    ModelDescriptor, ModelId, NodeId, NodeTarget, ProviderKind, RemoteNodeConfig, SidebarProject,
     Workspace, WorkspaceId,
 };
+
+/// Borrowed parts of a message attachment allowed in local history.
+pub struct AttachmentRecord<'a> {
+    pub preview: &'a AttachmentPreview,
+    pub image: Option<&'a [u8]>,
+}
+
+/// Both ends of a persisted delivery, independent of subsequent edge edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageLink {
+    pub source: MessageId,
+    pub source_chat: ChatId,
+    pub source_agent: AgentId,
+    pub target: MessageId,
+    pub target_chat: ChatId,
+    pub target_agent: AgentId,
+    pub edge: EdgeId,
+}
 
 /// Missing single records return AppError::NotFound. Updates preserve creation
 /// time and ownership. Lists are ordered by creation time, then ID.
@@ -14,6 +33,9 @@ pub trait MeshRepository: Send + Sync {
     async fn list_workspaces(&self) -> AppResult<Vec<Workspace>>;
     async fn update_workspace(&self, value: &Workspace) -> AppResult<()>;
     async fn delete_workspace(&self, id: WorkspaceId) -> AppResult<()>;
+    async fn sidebar_projects(&self) -> AppResult<Vec<SidebarProject>>;
+    async fn save_project_order(&self, order: &[(ChatGroup, bool)]) -> AppResult<()>;
+    async fn rename_sidebar_folder(&self, key: &str, label: &str) -> AppResult<()>;
 
     async fn create_remote_node(&self, value: &RemoteNodeConfig) -> AppResult<()>;
     async fn get_remote_node(&self, id: NodeId) -> AppResult<RemoteNodeConfig>;
@@ -29,8 +51,20 @@ pub trait MeshRepository: Send + Sync {
     async fn update_agent_position(&self, id: AgentId, x: f32, y: f32) -> AppResult<()>;
     async fn delete_agent(&self, id: AgentId) -> AppResult<()>;
 
+    /// Write exactly the selected snapshots as a single transaction.
+    async fn import_chats(
+        &self,
+        agent: AgentId,
+        chats: &[&crate::history::Conversation],
+        now: i64,
+    ) -> AppResult<crate::history::ImportResult>;
+    async fn imported_message_count(&self, chat: ChatId) -> AppResult<usize>;
     async fn create_chat(&self, value: &ChatThread) -> AppResult<()>;
     async fn get_chat(&self, id: ChatId) -> AppResult<ChatThread>;
+    /// All sidebar metadata, newest activity first. Includes no message bodies.
+    async fn chat_directory(&self) -> AppResult<Vec<(ChatThread, ChatPreferences)>>;
+    async fn change_chat(&self, id: ChatId, change: &ChatChange) -> AppResult<()>;
+    async fn chat_model(&self, id: ChatId) -> AppResult<Option<ModelId>>;
     async fn list_chats(&self, agent: AgentId) -> AppResult<Vec<ChatThread>>;
     async fn latest_chat(&self, agent: AgentId) -> AppResult<Option<ChatThread>> {
         Ok(self.list_chats(agent).await?.pop())
@@ -39,7 +73,37 @@ pub trait MeshRepository: Send + Sync {
     async fn delete_chat(&self, id: ChatId) -> AppResult<()>;
 
     /// Only an already delivered (source message, edge) pair returns false.
-    async fn insert_message(&self, value: &ChatMessage) -> AppResult<bool>;
+    async fn insert_message(&self, value: &ChatMessage) -> AppResult<bool> {
+        self.insert_with_previews(value, &[]).await
+    }
+    async fn insert_with_previews(
+        &self,
+        value: &ChatMessage,
+        previews: &[AttachmentPreview],
+    ) -> AppResult<bool> {
+        let records: Vec<_> = previews
+            .iter()
+            .map(|preview| AttachmentRecord {
+                preview,
+                image: None,
+            })
+            .collect();
+        self.insert_with_attachments(value, &records).await
+    }
+    async fn insert_with_attachments(
+        &self,
+        value: &ChatMessage,
+        records: &[AttachmentRecord<'_>],
+    ) -> AppResult<bool>;
+    async fn attachment_image(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<Vec<u8>>>;
+    async fn attachment_previews(
+        &self,
+        chat: ChatId,
+    ) -> AppResult<Vec<(MessageId, AttachmentPreview)>>;
     /// Fast duplicate check when the receiving chat cannot accept another run.
     /// The insert remains the authority when multiple writers race.
     async fn delivery_exists(
@@ -49,6 +113,7 @@ pub trait MeshRepository: Send + Sync {
     ) -> AppResult<bool>;
     async fn get_message(&self, id: MessageId) -> AppResult<ChatMessage>;
     async fn list_messages(&self, chat: ChatId) -> AppResult<Vec<ChatMessage>>;
+    async fn message_links(&self, chat: ChatId) -> AppResult<Vec<MessageLink>>;
     /// Edits the payload only. Chat and delivery origin must match.
     async fn update_message(&self, value: &ChatMessage) -> AppResult<()>;
     async fn delete_message(&self, id: MessageId) -> AppResult<()>;
@@ -64,6 +129,13 @@ pub trait MeshRepository: Send + Sync {
     async fn delete_edge(&self, id: EdgeId) -> AppResult<()>;
 
     /// Atomically replace one scope. An empty slice clears that scope.
+    async fn cache_agent_models(
+        &self,
+        agent: &AgentConfig,
+        models: &[ModelDescriptor],
+        updated_at: i64,
+    ) -> AppResult<()>;
+    async fn load_agent_models(&self, agent: &AgentConfig) -> AppResult<Vec<ModelDescriptor>>;
     async fn cache_models(
         &self,
         provider: ProviderKind,

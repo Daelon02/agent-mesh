@@ -46,6 +46,7 @@ struct State {
 }
 
 struct ActiveRun {
+    incoming: Option<EdgeId>,
     queue: VecDeque<routing::QueuedForward>,
     agent: AgentId,
     workspace: WorkspaceId,

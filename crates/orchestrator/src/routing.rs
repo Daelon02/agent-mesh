@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 pub(super) struct QueuedForward {
     message: MessageId,
-    edge: AgentEdge,
+    pub(super) edge: AgentEdge,
     hop: u8,
 }
 
@@ -305,8 +305,18 @@ impl MeshOrchestrator {
             source_message_id,
             source_edge_id,
         };
-        self.start(state, target, chat, prompt, origin, hop.saturating_add(1))
-            .await
+        self.start(
+            state,
+            target,
+            chat,
+            crate::runs::UserInput {
+                prompt,
+                files: Vec::new(),
+            },
+            origin,
+            hop.saturating_add(1),
+        )
+        .await
     }
 }
 

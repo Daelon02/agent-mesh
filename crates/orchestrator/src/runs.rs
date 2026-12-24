@@ -3,8 +3,9 @@ use crate::{
     OrchestratorEvent as Event, State,
 };
 use core_domain::{
-    AgentConfig, AgentId, AppError, AppResult, ChatId, ChatMessage, ChatThread, MessageId,
-    MessageOrigin, MessageRole, RunId, RunState,
+    validate_attachments, AgentConfig, AgentId, AppError, AppResult, Attachment, AttachmentBody,
+    AttachmentPreview, ChatId, ChatMessage, ChatThread, MessageId, MessageOrigin, MessageRole,
+    RunId, RunState,
 };
 use providers::{AgentProvider, CancellationToken, ChatRequest, StreamChunk, StreamOutput};
 use std::{sync::Arc, time::Duration};
@@ -15,11 +16,16 @@ const CHANNEL_SIZE: usize = 32;
 // Allow the browser adapter to stop generation and close the dedicated tab.
 const CANCEL_GRACE: Duration = Duration::from_secs(20);
 
+pub(super) struct UserInput {
+    pub prompt: String,
+    pub files: Vec<Attachment>,
+}
+
 struct Job {
     run_id: RunId,
     agent: AgentConfig,
     chat: ChatThread,
-    prompt: String,
+    input: UserInput,
     hop: u8,
     cancel: CancellationToken,
     provider: Arc<dyn AgentProvider>,
@@ -27,7 +33,32 @@ struct Job {
 
 impl MeshOrchestrator {
     pub async fn send_user_message(&self, chat_id: ChatId, prompt: &str) -> AppResult<RunId> {
-        validate_text(prompt)?;
+        self.send_with_attachments(chat_id, prompt, Vec::new())
+            .await
+    }
+
+    pub async fn attachment_image(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<Vec<u8>>> {
+        self.repo.attachment_image(message, ordinal).await
+    }
+
+    pub async fn attachment_previews(
+        &self,
+        chat: ChatId,
+    ) -> AppResult<Vec<(MessageId, AttachmentPreview)>> {
+        self.repo.attachment_previews(chat).await
+    }
+
+    pub async fn send_with_attachments(
+        &self,
+        chat_id: ChatId,
+        prompt: &str,
+        files: Vec<Attachment>,
+    ) -> AppResult<RunId> {
+        validate_attachments(&files)?;
         let mut state = self.state.lock().await;
         if state.active.contains_key(&chat_id) {
             return Err(busy());
@@ -38,7 +69,10 @@ impl MeshOrchestrator {
             &mut state,
             agent,
             chat,
-            prompt.into(),
+            UserInput {
+                prompt: prompt.into(),
+                files,
+            },
             MessageOrigin::Direct,
             0,
         )
@@ -62,27 +96,54 @@ impl MeshOrchestrator {
     pub(super) async fn start(
         &self,
         state: &mut State,
-        agent: AgentConfig,
+        mut agent: AgentConfig,
         chat: ChatThread,
-        prompt: String,
+        user: UserInput,
         origin: MessageOrigin,
         hop: u8,
     ) -> AppResult<Option<RunId>> {
         if state.active.contains_key(&chat.id) {
             return Err(busy());
         }
-        validate_text(&prompt)?;
+        if user.files.is_empty() || !user.prompt.trim().is_empty() {
+            validate_text(&user.prompt)?;
+        }
+        crate::catalog::require_connection(&agent)?;
+        agent.selected_model = self.repo.chat_model(chat.id).await?;
+        if agent.auth_mode.channel() == core_domain::AuthChannel::OAuth
+            && agent.selected_model.is_none()
+        {
+            return Err(AppError::Validation(
+                "Use Login or Refresh Models and choose a model before sending.".into(),
+            ));
+        }
         let provider = self.provider(&agent)?;
+        if !provider.supports_images()
+            && user
+                .files
+                .iter()
+                .any(|f| !matches!(f.body, AttachmentBody::Text(_)))
+        {
+            return Err(AppError::Validation("This desktop connection accepts text and documents only. Choose an image-capable connection to send pictures.".into()));
+        }
+        let records: Vec<_> = user
+            .files
+            .iter()
+            .map(|file| storage::AttachmentRecord {
+                preview: &file.preview,
+                image: file.body.image().map(AsRef::as_ref),
+            })
+            .collect();
         let input = ChatMessage {
             id: MessageId(Uuid::now_v7()),
             chat_id: chat.id,
             role: MessageRole::User,
-            content: prompt,
+            content: user.prompt.to_owned(),
             model_used: None,
             origin,
             created_at: now_ms()?,
         };
-        if !self.repo.insert_message(&input).await? {
+        if !self.repo.insert_with_attachments(&input, &records).await? {
             return Ok(None);
         }
 
@@ -91,6 +152,10 @@ impl MeshOrchestrator {
         state.active.insert(
             chat.id,
             ActiveRun {
+                incoming: match origin {
+                    MessageOrigin::Direct => None,
+                    MessageOrigin::Forwarded { source_edge_id, .. } => Some(source_edge_id),
+                },
                 queue: Default::default(),
                 agent: agent.id,
                 workspace: agent.workspace_id,
@@ -103,7 +168,7 @@ impl MeshOrchestrator {
             run_id,
             agent,
             chat,
-            prompt: input.content.to_owned(),
+            input: user,
             hop,
             cancel,
             provider,
@@ -174,6 +239,11 @@ impl MeshOrchestrator {
     }
 
     async fn commit(&self, job: &Job, output: StreamOutput) -> AppResult<MessageId> {
+        self.emit(Event::RunProgress {
+            chat_id: job.chat.id,
+            run_id: job.run_id,
+            stage: providers::ReplyStage::Saving,
+        });
         validate_text(&output.full_text)?;
         let message = ChatMessage {
             id: MessageId(Uuid::now_v7()),
@@ -200,12 +270,27 @@ impl MeshOrchestrator {
             return Err(AppError::Cancelled);
         }
         let (tx, mut rx) = mpsc::channel(CHANNEL_SIZE);
-        let mut request = ChatRequest::new(std::mem::take(&mut job.prompt));
+        let mut request = ChatRequest::new(std::mem::take(&mut job.input.prompt));
+        request.attach(&std::mem::take(&mut job.input.files));
+        let channel = job.agent.auth_mode.channel();
+        let stateless = channel == core_domain::AuthChannel::OAuth;
+        if stateless || job.chat.external_thread_id.is_none() {
+            let imported = self.repo.imported_message_count(job.chat.id).await?;
+            if stateless || imported > 0 || channel == core_domain::AuthChannel::Subscription {
+                let messages = self.repo.list_messages(job.chat.id).await?;
+                request.history = history(messages, imported);
+            }
+        }
         request.system_prompt =
             (!job.agent.system_prompt.is_empty()).then(|| job.agent.system_prompt.to_owned());
         request.external_thread_id = job.chat.external_thread_id.to_owned();
         request.model = job.agent.selected_model.to_owned();
         request.events = Some(tx);
+        self.emit(Event::RunProgress {
+            chat_id: job.chat.id,
+            run_id: job.run_id,
+            stage: providers::ReplyStage::Connecting,
+        });
         let mut stream = job.provider.stream_reply(request, job.cancel.clone());
         let grace = async {
             job.cancel.cancelled().await;
@@ -250,6 +335,11 @@ impl MeshOrchestrator {
         chunk: StreamChunk,
     ) -> AppResult<()> {
         match chunk {
+            StreamChunk::Progress { stage } => self.emit(Event::RunProgress {
+                chat_id: chat.id,
+                run_id,
+                stage,
+            }),
             StreamChunk::ExternalThreadBound { external_thread_id } => {
                 self.bind(chat, &external_thread_id).await?
             }
@@ -283,9 +373,61 @@ impl MeshOrchestrator {
 
 fn safe_failure(error: &AppError) -> &'static str {
     match error {
+        AppError::Attachment(reason) => reason,
         AppError::Auth(_) => "Authentication required",
         AppError::Storage(_) | AppError::NotFound(_) => "Failed to persist conversation",
         AppError::Validation(_) => "Invalid request or response",
         _ => "Generation failed",
     }
+}
+
+// Imported branches can start or end mid-turn. Preserve their visible roles.
+// In subsequent local runs only completed turns are eligible for replay.
+fn history(messages: Vec<ChatMessage>, imported: usize) -> Vec<(String, String)> {
+    const IMPORT_BUDGET: usize = 128 * 1024;
+    let mut turns = Vec::new();
+    let mut pending = None;
+    let mut messages = messages.into_iter();
+    let mut archive: Vec<_> = messages.by_ref().take(imported).collect();
+    let mut remaining = IMPORT_BUDGET;
+    for message in archive.iter_mut().rev() {
+        let content = &mut message.content;
+        if remaining == 0 {
+            content.clear();
+            continue;
+        }
+        if content.len() > remaining {
+            let start = content.ceil_char_boundary(content.len() - remaining);
+            content.drain(..start);
+        }
+        remaining -= content.len();
+    }
+    for message in archive.into_iter().filter(|m| !m.content.is_empty()) {
+        match message.role {
+            MessageRole::User => {
+                if let Some(previous) = pending.replace(message.content) {
+                    turns.push((previous, String::new()));
+                }
+            }
+            MessageRole::Assistant => {
+                turns.push((pending.take().unwrap_or_default(), message.content))
+            }
+            _ => {}
+        }
+    }
+    if let Some(last) = pending.take() {
+        turns.push((last, String::new()));
+    }
+    for m in messages {
+        match m.role {
+            MessageRole::User => pending = Some(m.content),
+            MessageRole::Assistant => {
+                if let Some(q) = pending.take() {
+                    turns.push((q, m.content));
+                }
+            }
+            _ => {}
+        }
+    }
+    turns
 }

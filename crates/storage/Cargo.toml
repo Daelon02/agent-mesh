@@ -7,19 +7,29 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+futures-util.workspace = true
+prost.workspace = true
+sha2.workspace = true
+time = { workspace = true, features = ["parsing"] }
+tokio = { workspace = true, features = ["fs"] }
+zip.workspace = true
+flate2.workspace = true
 async-trait.workspace = true
 core-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 url.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["std","v4", "v7"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { workspace = true, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { workspace = true, features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust", "vendored"] }
 
 [dev-dependencies]
 tempfile.workspace = true

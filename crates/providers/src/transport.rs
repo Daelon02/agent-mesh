@@ -123,6 +123,14 @@ impl<T: Routed> AgentProvider for T {
         }
     }
 
+    async fn usage(&self) -> AppResult<crate::usage::Usage> {
+        match self.route() {
+            Backend::Local(local) => local.usage().await,
+            Backend::Agy(cli) => cli.usage().await,
+            Backend::Chrome(_) => Ok(crate::usage::Usage::default()),
+        }
+    }
+
     async fn list_models(&self) -> AppResult<Vec<ModelDescriptor>> {
         match self.route() {
             Backend::Local(local) => local.models(T::KIND).await,
@@ -133,13 +141,27 @@ impl<T: Routed> AgentProvider for T {
 
     async fn stream_reply(
         &self,
-        request: ChatRequest,
+        mut request: ChatRequest,
         cancel: CancellationToken,
     ) -> AppResult<StreamOutput> {
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
         request.validate()?;
+        if !request.images.is_empty() && !self.supports_images() {
+            return Err(AppError::Validation(
+                "This desktop bridge supports text documents only.".into(),
+            ));
+        }
+        // Legacy bridges and browser transports accept a single text prompt.
+        if request.external_thread_id.is_none() && !request.history.is_empty() {
+            let mut transcript = String::from("Conversation history (prior messages):\n");
+            request.append_history(&mut transcript);
+            transcript.push_str("User: ");
+            transcript.push_str(&request.prompt);
+            request.prompt = transcript;
+            request.history.clear();
+        }
         let result = match self.route() {
             Backend::Local(local) => cancellable(&cancel, local.reply(&request)).await,
             Backend::Chrome(web) => web.reply(&request, &cancel).await,

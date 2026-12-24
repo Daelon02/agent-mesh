@@ -2,8 +2,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use core_domain::{AgentConfig, AgentId, AppError, AppResult, AuthMode, NodeTarget, ProviderKind};
 use providers::{
-    AgentProvider, AntigravityProvider, ChatGptChromeProvider, ClaudeDesktopProvider,
-    ClaudeTransport,
+    oauth::OAuthProvider, AgentProvider, AntigravityProvider, ChatGptChromeProvider,
+    ClaudeDesktopProvider, ClaudeTransport,
 };
 
 pub trait ProviderFactory: Send + Sync {
@@ -11,6 +11,8 @@ pub trait ProviderFactory: Send + Sync {
 }
 
 pub struct ProviderRegistry {
+    checks: Arc<providers::subscription::SubscriptionChecks>,
+    secrets: Arc<dyn storage::SecretStore>,
     app_data: PathBuf,
     cli: HashMap<AgentId, (PathBuf, PathBuf)>,
 }
@@ -18,9 +20,16 @@ pub struct ProviderRegistry {
 impl ProviderRegistry {
     pub fn new(app_data: impl Into<PathBuf>) -> Self {
         Self {
+            checks: Arc::default(),
+            secrets: Arc::new(storage::KeyringSecretStore),
             app_data: app_data.into(),
             cli: HashMap::new(),
         }
+    }
+
+    pub fn with_secret_store(mut self, secrets: Arc<dyn storage::SecretStore>) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// Only the specified agent may run this executable in this project.
@@ -43,6 +52,21 @@ impl ProviderFactory for ProviderRegistry {
             ));
         }
         match (agent.provider_kind, &agent.auth_mode) {
+            (
+                kind @ (ProviderKind::Gemini | ProviderKind::ClaudeDesktop),
+                AuthMode::Subscription { .. },
+            ) => Ok(Arc::new(
+                providers::subscription::SubscriptionProvider::new(&self.app_data, agent.id, kind)?
+                    .with_checks(self.checks.clone()),
+            )),
+            (kind @ ProviderKind::ChatGpt, AuthMode::OAuth { account_key, .. }) => Ok(Arc::new(
+                OAuthProvider::new(&self.app_data, kind, account_key, self.secrets.clone())?,
+            )),
+            (ProviderKind::Gemini | ProviderKind::ClaudeDesktop, AuthMode::OAuth { .. }) => {
+                Err(AppError::Auth(
+                    "Use Login to connect your subscription. API billing is disabled.".into(),
+                ))
+            }
             (ProviderKind::Antigravity, AuthMode::LocalDesktop { .. }) => {
                 let provider = match self.cli.get(&agent.id) {
                     Some((path, project)) => AntigravityProvider::from_cli(path, project)?,

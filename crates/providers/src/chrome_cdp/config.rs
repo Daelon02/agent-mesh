@@ -19,6 +19,8 @@ pub(super) struct Selectors {
     model_options: String,
     more_models: String,
     composer: String,
+    #[serde(default)]
+    attachment_preview: Option<String>,
     submit: String,
     stop: String,
     assistant: String,

@@ -22,6 +22,8 @@ pub enum AppError {
     Auth(String),
     #[error("provider error: {0}")]
     Provider(String),
+    #[error("{0}")]
+    Attachment(&'static str),
     #[error("operation cancelled")]
     Cancelled,
 }

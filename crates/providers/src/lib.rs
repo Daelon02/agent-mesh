@@ -1,9 +1,13 @@
 //! Agent Mesh desktop and subscription transports.
 
 mod agy;
+mod attachments;
 pub mod chrome_cdp;
 mod desktop;
+pub mod oauth;
+pub mod subscription;
 mod transport;
+pub mod usage;
 
 use async_trait::async_trait;
 use core_domain::{AppError, AppResult, AuthChannel, ModelDescriptor, ModelId, ProviderKind};
@@ -18,6 +22,11 @@ pub use transport::{
 #[derive(Serialize, Deserialize)]
 pub struct ChatRequest {
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<attachments::ImageInput>,
+    /// Completed turns and imported context for a new session.
+    /// An empty side represents an unpaired message from an export.
+    pub history: Vec<(String, String)>,
     pub system_prompt: Option<String>,
     pub model: Option<ModelId>,
     pub external_thread_id: Option<String>,
@@ -27,6 +36,20 @@ pub struct ChatRequest {
 }
 
 impl ChatRequest {
+    fn append_history(&self, buf: &mut String) {
+        use std::fmt::Write;
+        if self.external_thread_id.is_some() {
+            return;
+        }
+        for (question, answer) in &self.history {
+            if !question.is_empty() {
+                let _ = writeln!(buf, "User: {question}");
+            }
+            if !answer.is_empty() {
+                let _ = writeln!(buf, "Assistant: {answer}");
+            }
+        }
+    }
     fn combined_prompt(&self) -> String {
         match self
             .system_prompt
@@ -40,6 +63,8 @@ impl ChatRequest {
     pub fn new(prompt: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
+            images: Vec::new(),
+            history: Vec::new(),
             system_prompt: None,
             model: None,
             external_thread_id: None,
@@ -57,6 +82,10 @@ impl ChatRequest {
             validate_thread(id)?;
         }
         Ok(())
+    }
+
+    async fn progress(&self, stage: ReplyStage) -> AppResult<()> {
+        self.emit(StreamChunk::Progress { stage }).await
     }
 
     async fn emit(&self, event: StreamChunk) -> AppResult<()> {
@@ -83,9 +112,27 @@ fn validate_thread(id: &str) -> AppResult<()> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamChunk {
+    Progress { stage: ReplyStage },
     Delta { text: String },
     ExternalThreadBound { external_thread_id: String },
     Done { full_text: String },
+}
+
+/// Only coarse activity labels cross the boundary. Never relay thought or tool payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyStage {
+    Preparing,
+    Connecting,
+    CheckingAccount,
+    OpeningSession,
+    Waiting,
+    Queued,
+    Thinking,
+    Searching,
+    Compacting,
+    Writing,
+    Saving,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,10 +148,31 @@ pub enum ProviderHealth {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginStage {
+    CheckingClient,
+    Downloading,
+    DownloadPercent(u8),
+    Verifying,
+    Browser,
+    CheckingAccount,
+    LoadingModels,
+}
+pub type LoginProgress<'a> = dyn Fn(LoginStage) + Send + Sync + 'a;
+
 #[async_trait]
 pub trait AgentProvider: Send + Sync {
     fn provider_kind(&self) -> ProviderKind;
     fn auth_channel(&self) -> AuthChannel;
+    fn supports_images(&self) -> bool {
+        matches!(
+            self.auth_channel(),
+            AuthChannel::OAuth | AuthChannel::Subscription | AuthChannel::WebSubscription
+        )
+    }
+    async fn usage(&self) -> AppResult<usage::Usage> {
+        Ok(usage::Usage::default())
+    }
     async fn list_models(&self) -> AppResult<Vec<ModelDescriptor>>;
     async fn stream_reply(
         &self,
@@ -112,6 +180,13 @@ pub trait AgentProvider: Send + Sync {
         cancel: CancellationToken,
     ) -> AppResult<StreamOutput>;
     async fn health(&self) -> ProviderHealth;
+    async fn logout(&self) -> AppResult<()> {
+        Err(AppError::Auth("This provider does not use OAuth".into()))
+    }
+    async fn login_with_progress(&self, report: &LoginProgress<'_>) -> AppResult<()> {
+        report(LoginStage::Browser);
+        self.open_login_browser().await
+    }
     async fn open_login_browser(&self) -> AppResult<()> {
         Err(AppError::Auth("this transport uses desktop login".into()))
     }

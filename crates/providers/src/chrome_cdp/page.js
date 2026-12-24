@@ -1,4 +1,4 @@
-async ({action, selectors: s, thread, model, prompt}) => {
+async ({action, selectors: s, thread, model, prompt, images = []}) => {
   const origin = new URL(s.home).origin;
   if (location.origin !== origin) {
     if (action === "ready" && location.href === "about:blank") return "loading";
@@ -80,6 +80,20 @@ async ({action, selectors: s, thread, model, prompt}) => {
     const field = input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement;
     if ((field ? input.value : input.innerText).trim()) return {error:"draft"};
     input.focus();
+    // Use the site's own paste/upload path and require a visible receipt per
+    // image before clicking Send. Never touch the system clipboard.
+    const previews = () => all(s.attachment_preview || 'button[aria-label*="remove" i], [data-testid*="remove-file"], button[aria-label*="видалити" i]');
+    const before = images.length ? previews().length : 0;
+    if (images.length) {
+      const files = new DataTransfer();
+      for (const [i, image] of images.entries()) {
+        const bytes = Uint8Array.from(atob(image.data), c => c.charCodeAt(0));
+        const ext = image.media_type === "image/png" ? "png" : "jpg";
+        files.items.add(new File([bytes], "image-" + i + "." + ext, {type: image.media_type}));
+      }
+      input.dispatchEvent(new ClipboardEvent("paste", {clipboardData: files, bubbles: true, cancelable: true}));
+      if (!await waitFor(() => previews().length >= before + images.length)) return {error:"upload"};
+    }
     if (field) {
       const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set;
       setter.call(input, prompt);
@@ -87,7 +101,8 @@ async ({action, selectors: s, thread, model, prompt}) => {
     } else if (!input.isContentEditable || !document.execCommand("insertText", false, prompt)) {
       return {error:"composer"};
     }
-    const send = await waitFor(() => first(s.submit));
+    const send = await waitFor(() => first(s.submit), images.length ? 100 : 30);
+    if (images.length && previews().length < before + images.length) return {error:"upload"};
     if (!send || window.__meshCancelled || current() !== thread) return {error:"submit"};
     window.__meshTurn = {previous: all(s.assistant).length, completed: all(s.finished).length, text: ""};
     send.click();

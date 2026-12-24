@@ -12,6 +12,8 @@ pub enum ProviderKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AuthChannel {
+    Subscription,
+    OAuth,
     ApiKey,
     WebSubscription,
     LocalDesktop,
@@ -19,6 +21,13 @@ pub enum AuthChannel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthMode {
+    /// The official local client owns authentication and subscription billing.
+    Subscription { session: SessionState },
+    /// Local lookup key only. Credentials are held by SecretStore.
+    OAuth {
+        account_key: String,
+        session: SessionState,
+    },
     /// Name of an entry in the OS keyring. Never store the API key here.
     ApiKey { secret_key_name: String },
     WebSubscription {
@@ -34,6 +43,8 @@ pub enum AuthMode {
 impl AuthMode {
     pub fn channel(&self) -> AuthChannel {
         match self {
+            Self::Subscription { .. } => AuthChannel::Subscription,
+            Self::OAuth { .. } => AuthChannel::OAuth,
             Self::ApiKey { .. } => AuthChannel::ApiKey,
             Self::WebSubscription { .. } => AuthChannel::WebSubscription,
             Self::LocalDesktop { .. } => AuthChannel::LocalDesktop,

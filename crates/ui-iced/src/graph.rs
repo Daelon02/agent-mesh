@@ -1,0 +1,541 @@
+use super::*;
+use crate::view::{provider, short, status, ACCENT, AMBER, LINE, MUTED, PANEL, TEXT};
+use iced::{
+    mouse,
+    widget::canvas::{self, event, Frame, Geometry, Path, Stroke, Text},
+    Color, Rectangle, Renderer, Theme, Vector,
+};
+
+const W: f32 = 212.;
+const H: f32 = 112.;
+pub struct Editor {
+    pub id: Option<EdgeId>,
+    pub source: Option<AgentId>,
+    pub target: Option<AgentId>,
+    pub mode: EdgeMode,
+    pub hops: String,
+    pub template: String,
+}
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            id: None,
+            source: None,
+            target: None,
+            mode: EdgeMode::Manual,
+            hops: "3".into(),
+            template: String::new(),
+        }
+    }
+}
+impl Editor {
+    pub fn action(&self) -> AppResult<Action> {
+        let (Some(source), Some(target)) = (self.source, self.target) else {
+            return Err(AppError::Validation(
+                "Choose a source and destination".into(),
+            ));
+        };
+        let mode = match self.mode {
+            EdgeMode::Auto { .. } => EdgeMode::Auto {
+                max_hops: self
+                    .hops
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| AppError::Validation("Max hops must be 1–255".into()))?,
+            },
+            other => other,
+        };
+        Ok(Action::Edge(
+            self.id,
+            source,
+            target,
+            mode,
+            (!self.template.is_empty()).then(|| self.template.to_owned()),
+        ))
+    }
+}
+pub struct Graph {
+    pub scope: GraphScope,
+    pub editor: Editor,
+    pub camera: Option<Camera>,
+}
+impl Default for Graph {
+    fn default() -> Self {
+        Self {
+            scope: GraphScope::AllProjects,
+            editor: Editor::default(),
+            camera: None,
+        }
+    }
+}
+impl Graph {
+    pub fn switch(&mut self, scope: GraphScope) {
+        self.scope = scope;
+        self.camera = None;
+        self.editor = Editor::default();
+    }
+    pub fn sync(&mut self, data: &Data) {
+        if let GraphScope::Project(ws) = self.scope {
+            if Some(ws) != data.selection.project {
+                self.switch(
+                    data.selection
+                        .project
+                        .map_or(GraphScope::AllProjects, GraphScope::Project),
+                );
+            }
+        }
+        if self
+            .editor
+            .id
+            .is_some_and(|id| !data.graph.edges.iter().any(|e| e.id == id))
+        {
+            self.editor = Editor::default();
+        }
+    }
+    pub fn edit(&mut self, data: &Data, id: Option<EdgeId>) {
+        self.editor = data
+            .graph
+            .edges
+            .iter()
+            .find(|e| Some(e.id) == id)
+            .map(|e| Editor {
+                id,
+                source: Some(e.source_agent_id),
+                target: Some(e.target_agent_id),
+                mode: e.mode,
+                hops: if let EdgeMode::Auto { max_hops } = e.mode {
+                    max_hops.to_string()
+                } else {
+                    "3".into()
+                },
+                template: e.transform_template.clone().unwrap_or_default(),
+            })
+            .unwrap_or_default();
+    }
+    pub fn visible(&self, ws: Option<WorkspaceId>) -> bool {
+        self.scope == GraphScope::AllProjects
+            || matches!(self.scope,GraphScope::Project(id) if Some(id)==ws)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Camera {
+    pub scale: f32,
+    pub pan: Vector,
+}
+impl Camera {
+    pub fn screen(self, p: Point) -> Point {
+        Point::new(p.x * self.scale, p.y * self.scale) + self.pan
+    }
+    pub fn world(self, p: Point) -> Point {
+        let v = p - self.pan;
+        Point::new(v.x / self.scale, v.y / self.scale)
+    }
+    pub fn zoom(self, anchor: Point, factor: f32) -> Self {
+        let world = self.world(anchor);
+        let scale = (self.scale * factor).clamp(0.15, 2.6);
+        let mut zoomed = Self { scale, ..self };
+        zoomed.pan = zoomed.pan + (anchor - zoomed.screen(world));
+        zoomed
+    }
+}
+fn rect(p: Point) -> Rectangle {
+    Rectangle::new(p, Size::new(W, H))
+}
+fn border_point(p: Point, d: Vector) -> Point {
+    let k = (d.x.abs() / W).max(d.y.abs() / H) * 2.;
+    p + d * (1. / k.max(0.001))
+}
+fn ends(a: Point, b: Point) -> (Point, Point) {
+    let a = rect(a).center();
+    let b = rect(b).center();
+    (border_point(a, b - a), border_point(b, a - b))
+}
+pub fn label(mode: EdgeMode) -> (String, Color) {
+    match mode {
+        EdgeMode::Auto { max_hops } => (format!("Auto({max_hops})"), ACCENT),
+        EdgeMode::RequireApproval => ("Approval".into(), AMBER),
+        EdgeMode::Manual => ("Manual".into(), iced::color!(0xa5a3ff)),
+    }
+}
+pub struct Board<'a> {
+    data: &'a Data,
+    graph: &'a Graph,
+    groups: Vec<(&'a str, Rectangle)>,
+    pub positions: HashMap<AgentId, Point>,
+    active: HashSet<EdgeId>,
+    queued: HashSet<EdgeId>,
+}
+impl<'a> Board<'a> {
+    pub fn new(data: &'a Data, graph: &'a Graph) -> Self {
+        let mut positions = HashMap::new();
+        let mut groups = vec![];
+        let mut per_project: HashMap<_, Vec<_>> = HashMap::new();
+        for node in &data.graph.nodes {
+            per_project
+                .entry(node.agent.workspace_id)
+                .or_default()
+                .push(&node.agent);
+        }
+        let mut offset = 0.;
+        for ws in data
+            .graph
+            .workspaces
+            .iter()
+            .filter(|w| graph.visible(Some(w.id)))
+        {
+            let agents = per_project.remove(&ws.id).unwrap_or_default();
+            let mut bounds = rect(Point::ORIGIN);
+            for a in &agents {
+                bounds = bounds.union(&rect(Point::new(a.canvas_x, a.canvas_y)));
+            }
+            let shift = Vector::new(
+                if groups.is_empty() {
+                    0.
+                } else {
+                    offset - bounds.x
+                },
+                0.,
+            );
+            for a in agents {
+                positions.insert(a.id, Point::new(a.canvas_x, a.canvas_y) + shift);
+            }
+            groups.push((
+                ws.name.as_str(),
+                Rectangle {
+                    x: shift.x + bounds.x - 22.,
+                    y: bounds.y - 51.,
+                    width: bounds.width + 44.,
+                    height: bounds.height + 74.,
+                },
+            ));
+            offset = shift.x + bounds.x + bounds.width + 124.;
+        }
+        let active = data.graph.runs.iter().filter_map(|r| r.incoming).collect();
+        let queued = data
+            .graph
+            .runs
+            .iter()
+            .flat_map(|r| r.queued.iter().copied())
+            .chain(data.graph.pending_approvals.iter().map(|p| p.edge_id))
+            .collect();
+        Self {
+            data,
+            graph,
+            groups,
+            positions,
+            active,
+            queued,
+        }
+    }
+    fn camera(&self, size: Size) -> Camera {
+        self.graph.camera.unwrap_or_else(|| {
+            let bounds = self
+                .groups
+                .iter()
+                .map(|(_, r)| *r)
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or_else(|| rect(Point::ORIGIN));
+            let scale = ((size.width - 50.) / bounds.width)
+                .min((size.height - 50.) / bounds.height)
+                .clamp(0.15, 1.1);
+            let c = bounds.center();
+            Camera {
+                scale,
+                pan: Vector::new(
+                    size.width / 2. - c.x * scale,
+                    size.height / 2. - c.y * scale,
+                ),
+            }
+        })
+    }
+    pub fn hit(&self, cam: Camera, p: Point) -> Option<AgentId> {
+        let world = cam.world(p);
+        self.data
+            .graph
+            .nodes
+            .iter()
+            .rev()
+            .map(|n| n.agent.id)
+            .find(|id| {
+                self.positions
+                    .get(id)
+                    .is_some_and(|p| rect(*p).contains(world))
+            })
+    }
+    fn edge_at(&self, p: Point) -> Option<EdgeId> {
+        self.data.graph.edges.iter().rev().find_map(|e| {
+            let (a, b) = ends(
+                *self.positions.get(&e.source_agent_id)?,
+                *self.positions.get(&e.target_agent_id)?,
+            );
+            let d = b - a;
+            let v = p - a;
+            let t = ((v.x * d.x + v.y * d.y) / (d.x * d.x + d.y * d.y).max(1.)).clamp(0., 1.);
+            let center = a + d * 0.5;
+            ((a + d * t).distance(p) < 9.
+                || (center.x - p.x).abs() < 39. && (center.y - p.y).abs() < 13.)
+                .then_some(e.id)
+        })
+    }
+}
+
+#[derive(Default)]
+pub enum Gesture {
+    #[default]
+    Idle,
+    Pan(Point, Camera),
+    Drag(AgentId, Point, Vector),
+}
+fn box_at(frame: &mut Frame, r: Rectangle, bg: Color, line: Color) {
+    let path = Path::rounded_rectangle(r.position(), r.size(), 10.into());
+    frame.fill(&path, bg);
+    frame.stroke(&path, Stroke::default().with_width(1.3).with_color(line));
+}
+fn write(frame: &mut Frame, p: Point, s: impl Into<String>, size: f32, c: Color) {
+    frame.fill_text(Text {
+        position: p,
+        content: s.into(),
+        color: c,
+        size: size.into(),
+        ..Default::default()
+    });
+}
+impl canvas::Program<Msg> for Board<'_> {
+    type State = Gesture;
+    fn update(
+        &self,
+        state: &mut Gesture,
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (event::Status, Option<Msg>) {
+        use mouse::Event::*;
+        let ignored = (event::Status::Ignored, None);
+        let Some(p) = cursor.position_from(bounds.position()) else {
+            if matches!(event, canvas::Event::Mouse(ButtonReleased(_))) {
+                *state = Gesture::Idle;
+            }
+            return ignored;
+        };
+        if !cursor.is_over(bounds) && matches!(state, Gesture::Idle) {
+            return ignored;
+        }
+        let cam = self.camera(bounds.size());
+        let msg = match event {
+            canvas::Event::Mouse(ButtonPressed(mouse::Button::Left)) => {
+                if let Some(id) = self.hit(cam, p) {
+                    *state = Gesture::Drag(id, p, Vector::ZERO);
+                } else if let Some(id) = self.edge_at(cam.world(p)) {
+                    return (event::Status::Captured, Some(Msg::EditEdge(Some(id))));
+                } else {
+                    *state = Gesture::Pan(p, cam);
+                }
+                None
+            }
+            canvas::Event::Mouse(CursorMoved { .. }) => match state {
+                Gesture::Idle => return ignored,
+                Gesture::Pan(start, initial) => Some(Msg::Camera(Some(Camera {
+                    pan: initial.pan + (p - *start),
+                    ..*initial
+                }))),
+                Gesture::Drag(_, start, delta) => {
+                    *delta = (p - *start) * (1. / cam.scale);
+                    Some(Msg::Camera(Some(cam)))
+                }
+            },
+            canvas::Event::Mouse(ButtonReleased(mouse::Button::Left)) => {
+                match std::mem::take(state) {
+                    Gesture::Drag(id, start, _) if start.distance(p) < 5. => Some(Msg::Node(id)),
+                    Gesture::Drag(id, start, _) => self.data.agent(id).map(|a| {
+                        Msg::Move(
+                            id,
+                            Point::new(a.canvas_x, a.canvas_y) + (p - start) * (1. / cam.scale),
+                        )
+                    }),
+                    _ => None,
+                }
+            }
+            canvas::Event::Mouse(WheelScrolled { delta }) if matches!(state, Gesture::Idle) => {
+                let amount = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 50.,
+                };
+                Some(Msg::Camera(Some(cam.zoom(p, 1.15_f32.powf(amount)))))
+            }
+            _ => return ignored,
+        };
+        (event::Status::Captured, msg)
+    }
+    fn mouse_interaction(
+        &self,
+        state: &Gesture,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if !matches!(state, Gesture::Idle) {
+            return mouse::Interaction::Grabbing;
+        }
+        let Some(p) = cursor.position_in(bounds) else {
+            return mouse::Interaction::default();
+        };
+        let cam = self.camera(bounds.size());
+        if self.hit(cam, p).is_some() || self.edge_at(cam.world(p)).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::Grab
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Gesture,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut f = Frame::new(
+            renderer,
+            Size::new(bounds.x + bounds.width, bounds.y + bounds.height),
+        );
+        let cam = self.camera(bounds.size());
+        let spacing = (26. * cam.scale).max(15.);
+        let mut x = cam.pan.x.rem_euclid(spacing);
+        while x < bounds.width {
+            let mut y = cam.pan.y.rem_euclid(spacing);
+            while y < bounds.height {
+                f.fill(&Path::circle(Point::new(x, y), 1.), LINE);
+                y += spacing;
+            }
+            x += spacing;
+        }
+        f.translate(cam.pan);
+        f.scale(cam.scale);
+        if self.graph.scope == GraphScope::AllProjects {
+            for (name, r) in &self.groups {
+                box_at(&mut f, *r, Color { a: 0.44, ..PANEL }, LINE);
+                write(
+                    &mut f,
+                    r.position() + Vector::new(18., 12.),
+                    short(name, 28),
+                    15.,
+                    MUTED,
+                );
+            }
+        }
+        let pos = |id: AgentId| {
+            self.positions.get(&id).map(|p| match state {
+                Gesture::Drag(d, _, delta) if *d == id => *p + *delta,
+                _ => *p,
+            })
+        };
+        for e in &self.data.graph.edges {
+            let (Some(a), Some(b)) = (pos(e.source_agent_id), pos(e.target_agent_id)) else {
+                continue;
+            };
+            let (a, b) = ends(a, b);
+            let (label, c) = label(e.mode);
+            let active = self.active.contains(&e.id);
+            let queued = self.queued.contains(&e.id);
+            let d = (b - a) * (1. / a.distance(b).max(1.));
+            let perp = Vector::new(-d.y, d.x);
+            // Axis-aligned strokes have zero-area path bounds and can be
+            // culled by the software renderer. Give the shaft real area.
+            let shaft = |radius: f32| {
+                Path::new(|p| {
+                    let side = perp * radius;
+                    p.move_to(a + side);
+                    p.line_to(b + side);
+                    p.line_to(b - side);
+                    p.line_to(a - side);
+                    p.close();
+                })
+            };
+            if active || queued || self.graph.editor.id == Some(e.id) {
+                f.fill(&shaft(5.), Color { a: 0.28, ..c });
+            }
+            f.fill(&shaft(if active { 2. } else { 1.2 }), c);
+            f.fill(
+                &Path::new(|p| {
+                    p.move_to(b);
+                    p.line_to(b - d * 12. + perp * 6.);
+                    p.line_to(b - d * 12. - perp * 6.);
+                    p.close();
+                }),
+                c,
+            );
+            let mid = a + (b - a) * 0.5;
+            let width = if label == "Approval" { 70. } else { 62. };
+            box_at(
+                &mut f,
+                Rectangle::new(mid - Vector::new(width / 2., 11.), Size::new(width, 22.)),
+                PANEL,
+                c,
+            );
+            f.fill_text(Text {
+                content: label,
+                position: mid,
+                color: c,
+                size: 12.into(),
+                horizontal_alignment: iced::alignment::Horizontal::Center,
+                vertical_alignment: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+            if active || queued {
+                write(
+                    &mut f,
+                    mid + Vector::new(-20., 14.),
+                    if active { "Active" } else { "Queued" },
+                    12.,
+                    c,
+                );
+            }
+        }
+        for n in &self.data.graph.nodes {
+            let a = &n.agent;
+            let Some(p) = pos(a.id) else { continue };
+            let (state, c) = status(&n.state);
+            box_at(
+                &mut f,
+                rect(p),
+                iced::color!(0x1b2635),
+                if self.data.selection.agent == Some(a.id) {
+                    ACCENT
+                } else {
+                    LINE
+                },
+            );
+            write(
+                &mut f,
+                p + Vector::new(14., 10.),
+                short(&a.name, 21),
+                17.,
+                TEXT,
+            );
+            write(
+                &mut f,
+                p + Vector::new(14., 36.),
+                provider(a.provider_kind),
+                13.,
+                ACCENT,
+            );
+            write(
+                &mut f,
+                p + Vector::new(14., 56.),
+                short(
+                    a.selected_model
+                        .as_ref()
+                        .map_or("Default model", |m| m.0.as_str()),
+                    25,
+                ),
+                13.,
+                MUTED,
+            );
+            f.fill(&Path::circle(p + Vector::new(19., 91.), 4.), c);
+            write(&mut f, p + Vector::new(30., 82.), state, 13., c);
+        }
+        vec![f.into_geometry()]
+    }
+}

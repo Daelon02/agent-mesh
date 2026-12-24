@@ -399,3 +399,57 @@ async fn file_database_uses_wal_and_serializes_competing_edges() -> AppResult<()
     reopened.pool().close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn attachment_receipts_are_atomic_scoped_and_cascade() -> AppResult<()> {
+    let db = memory().await?;
+    projects(&db).await?;
+    db.create_chat(&chat(A)).await?;
+    db.create_chat(&chat(B)).await?;
+    let mut m = message(99, A, MessageOrigin::Direct);
+    m.role = MessageRole::User;
+    let text = AttachmentPreview {
+        name: "notes.md".into(),
+        size: 37,
+        thumbnail: None,
+    };
+    let mut image = AttachmentPreview {
+        name: "picture.png".into(),
+        size: 128,
+        thumbnail: Some(vec![0; 3].into()),
+    };
+    assert!(db
+        .insert_with_previews(&m, &[text.clone(), image.clone()])
+        .await
+        .is_err());
+    assert!(db.list_messages(m.chat_id).await?.is_empty());
+    image.thumbnail = Some(vec![1; (4 * PREVIEW_SIDE * PREVIEW_SIDE) as usize].into());
+    let image_bytes = b"stored-image";
+    let rows = [
+        storage::AttachmentRecord {
+            preview: &text,
+            image: None,
+        },
+        storage::AttachmentRecord {
+            preview: &image,
+            image: Some(image_bytes),
+        },
+    ];
+    assert!(db.insert_with_attachments(&m, &rows).await?);
+    assert!(db.attachment_image(m.id, 0).await?.is_none());
+    assert_eq!(
+        db.attachment_image(m.id, 1).await?.as_deref(),
+        Some(image_bytes.as_slice())
+    );
+    let rows = db.attachment_previews(m.chat_id).await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, m.id);
+    assert_eq!(rows[0].1.name, "notes.md");
+    assert!(rows[1].1.thumbnail.is_some());
+    assert!(db.attachment_previews(chat(B).id).await?.is_empty());
+    db.delete_message(m.id).await?;
+    assert!(db.attachment_image(m.id, 1).await?.is_none());
+    assert!(db.insert_with_previews(&m, &[]).await?);
+    assert!(db.attachment_previews(m.chat_id).await?.is_empty());
+    Ok(())
+}

@@ -1,7 +1,7 @@
 use core_domain::{
-    AgentConfig, AgentEdge, AgentId, AppError, AppResult, ChatId, ChatMessage, ChatThread, EdgeId,
-    MessageId, MessageOrigin, ModelDescriptor, ModelId, NodeId, NodeTarget, RemoteNodeConfig,
-    Workspace, WorkspaceId,
+    AgentConfig, AgentEdge, AgentId, AppError, AppResult, ChatGroup, ChatId, ChatMessage,
+    ChatPreferences, ChatThread, EdgeId, MessageId, MessageOrigin, ModelDescriptor, ModelId,
+    NodeId, NodeTarget, RemoteNodeConfig, Workspace, WorkspaceId,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use sqlx::{sqlite::SqliteRow, Row};
@@ -34,12 +34,50 @@ fn id(row: &SqliteRow, column: &str) -> sqlx::Result<Uuid> {
     Uuid::try_parse(row.try_get(column)?).map_err(decode)
 }
 
+pub(super) fn preview(row: SqliteRow) -> sqlx::Result<(MessageId, core_domain::AttachmentPreview)> {
+    Ok((
+        MessageId(id(&row, "message_id")?),
+        core_domain::AttachmentPreview {
+            name: row.try_get("name")?,
+            size: row.try_get("size")?,
+            thumbnail: row
+                .try_get::<Option<Vec<u8>>, _>("thumbnail")?
+                .map(Into::into),
+        },
+    ))
+}
+
+pub(super) fn link(row: SqliteRow) -> sqlx::Result<crate::MessageLink> {
+    Ok(crate::MessageLink {
+        source: MessageId(id(&row, "src")?),
+        source_chat: ChatId(id(&row, "src_chat")?),
+        source_agent: AgentId(id(&row, "src_agent")?),
+        target: MessageId(id(&row, "dst")?),
+        target_chat: ChatId(id(&row, "dst_chat")?),
+        target_agent: AgentId(id(&row, "dst_agent")?),
+        edge: EdgeId(id(&row, "edge")?),
+    })
+}
+
 fn variant<T: DeserializeOwned>(row: &SqliteRow, column: &str) -> sqlx::Result<T> {
     serde_json::from_value(serde_json::Value::String(row.try_get(column)?)).map_err(decode)
 }
 
 fn json<T: DeserializeOwned>(row: &SqliteRow, column: &str) -> sqlx::Result<T> {
     serde_json::from_str(row.try_get(column)?).map_err(decode)
+}
+
+pub(super) fn sidebar_project(row: SqliteRow) -> sqlx::Result<core_domain::SidebarProject> {
+    let key = match row.try_get::<Option<String>, _>("folder_key")? {
+        Some(key) => ChatGroup::Folder(key),
+        None => ChatGroup::Project(WorkspaceId(id(&row, "workspace_id")?)),
+    };
+    Ok(core_domain::SidebarProject {
+        key,
+        pinned: row.try_get("pinned")?,
+        folder_label: row.try_get("folder_label")?,
+        position: row.try_get("position")?,
+    })
 }
 
 pub(super) fn workspace(row: SqliteRow) -> sqlx::Result<Workspace> {
@@ -77,6 +115,26 @@ pub(super) fn agent(row: SqliteRow) -> sqlx::Result<AgentConfig> {
         canvas_y: row.try_get("canvas_y")?,
         created_at: row.try_get("created_at")?,
     })
+}
+
+pub(super) fn directory_item(row: SqliteRow) -> sqlx::Result<(ChatThread, ChatPreferences)> {
+    let group = match (
+        row.try_get::<Option<String>, _>("group_workspace_id")?,
+        row.try_get::<Option<String>, _>("folder")?,
+    ) {
+        (Some(ws), _) => ChatGroup::Project(WorkspaceId(Uuid::try_parse(&ws).map_err(decode)?)),
+        (_, Some(name)) if name.is_empty() => ChatGroup::Ungrouped,
+        (_, Some(name)) => ChatGroup::Folder(name),
+        _ => ChatGroup::Automatic,
+    };
+    let prefs = ChatPreferences {
+        pinned: row.try_get("pinned")?,
+        pin_order: row.try_get("pin_order")?,
+        model: row.try_get::<Option<String>, _>("chat_model")?.map(ModelId),
+        group,
+        folder_hint: row.try_get("folder_hint")?,
+    };
+    Ok((chat(row)?, prefs))
 }
 
 pub(super) fn chat(row: SqliteRow) -> sqlx::Result<ChatThread> {
@@ -139,7 +197,14 @@ pub(super) fn message(row: SqliteRow) -> sqlx::Result<ChatMessage> {
 pub(super) fn model(row: SqliteRow) -> sqlx::Result<ModelDescriptor> {
     Ok(ModelDescriptor {
         provider_kind: variant(&row, "provider_kind")?,
-        auth_channel: variant(&row, "auth_channel")?,
+        auth_channel: if row
+            .try_get::<&str, _>("auth_channel")?
+            .starts_with("OAuth:")
+        {
+            core_domain::AuthChannel::OAuth
+        } else {
+            variant(&row, "auth_channel")?
+        },
         model_id: ModelId(row.try_get("model_id")?),
         display_name: row.try_get("display_name")?,
         tier_hint: row.try_get("tier_hint")?,

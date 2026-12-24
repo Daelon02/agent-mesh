@@ -146,6 +146,7 @@ impl Tab {
             Some("origin") => Err(failure("unexpected provider page")),
             Some("model") => Err(failure("requested subscription model is unavailable")),
             Some("thread") => Err(failure("requested chat did not load")),
+            Some("upload") => Err(AppError::Attachment("The browser did not confirm the image upload. Check the model and attachment controls.")),
             Some("draft") => Err(failure("composer already contains a draft")),
             Some(_) => Err(failure("provider controls unavailable, check selectors")),
             None => serde_json::from_value(data.to_owned())

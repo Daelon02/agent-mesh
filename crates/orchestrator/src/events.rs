@@ -20,14 +20,23 @@ pub struct PendingApproval {
     pub hop: u8,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GraphNode {
     pub agent: AgentConfig,
     pub state: RunState,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
+pub struct LiveRun {
+    pub chat_id: ChatId,
+    pub run_id: RunId,
+    pub incoming: Option<EdgeId>,
+    pub queued: Vec<EdgeId>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct GraphSnapshot {
+    pub runs: Vec<LiveRun>,
     pub workspaces: Vec<Workspace>,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<AgentEdge>,
@@ -52,7 +61,12 @@ pub enum ApprovalDecision {
 #[derive(Debug, Clone)]
 pub enum OrchestratorEvent {
     Created(Entity),
+    ChatsImported {
+        agent_id: AgentId,
+        count: usize,
+    },
     Updated(Entity),
+    SidebarProjectsUpdated,
     Deleted(Entity),
     AgentPositionUpdated {
         agent_id: AgentId,
@@ -68,6 +82,15 @@ pub enum OrchestratorEvent {
         chat_id: ChatId,
         run_id: RunId,
         state: RunState,
+    },
+    LoginProgress {
+        agent_id: AgentId,
+        stage: providers::LoginStage,
+    },
+    RunProgress {
+        chat_id: ChatId,
+        run_id: RunId,
+        stage: providers::ReplyStage,
     },
     MessageDelta {
         chat_id: ChatId,

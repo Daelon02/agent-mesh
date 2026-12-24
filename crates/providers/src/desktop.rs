@@ -107,6 +107,30 @@ impl Desktop {
             .map_err(|_| failure("invalid bridge route"))
     }
 
+    pub(crate) async fn usage(&self) -> AppResult<crate::usage::Usage> {
+        let mut response = checked(
+            self.client
+                .get(self.route("usage")?)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await,
+        )?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| failure("Cannot read limits"))?
+        {
+            if bytes.len() + chunk.len() > 256 * 1024 {
+                return Err(failure("Quota response too large"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(crate::usage::Usage::from_json(
+            &serde_json::from_slice(&bytes).map_err(|_| failure("Invalid quota response"))?,
+        ))
+    }
+
     pub(crate) async fn models(&self, kind: ProviderKind) -> AppResult<Vec<ModelDescriptor>> {
         let mut response = checked(
             self.client

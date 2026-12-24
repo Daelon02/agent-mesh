@@ -101,3 +101,40 @@ pub struct AgentEdge {
     pub transform_template: Option<String>,
     pub created_at: i64,
 }
+
+/// Sidebar grouping is independent of the agent that owns the conversation.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+pub enum ChatGroup {
+    #[default]
+    Automatic,
+    Project(WorkspaceId),
+    Folder(String),
+    Ungrouped,
+}
+
+/// Persistent layout for real projects and automatically discovered folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarProject {
+    pub key: ChatGroup,
+    pub pinned: bool,
+    pub folder_label: Option<String>,
+    pub position: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatPreferences {
+    pub pinned: bool,
+    pub pin_order: i64,
+    pub model: Option<ModelId>,
+    pub group: ChatGroup,
+    pub folder_hint: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ChatChange {
+    Pin(bool),
+    PinBefore(ChatId),
+    PinAfter(ChatId),
+    Group(ChatGroup),
+    Model(Option<ModelId>),
+}

@@ -329,14 +329,23 @@ async fn drains_bounded_channel_persists_binding_and_commits_only_stream_output(
     let mut rx = e.subscribe();
     let reply = mesh.send("burst").await?;
     let mut deltas = Vec::new();
+    let mut stages = Vec::new();
     let mut committed = Vec::new();
     while let Ok(event) = rx.try_recv() {
         match event {
+            Event::RunProgress { chat_id, stage, .. } if chat_id == mesh.chat => stages.push(stage),
             Event::MessageDelta { text, .. } => deltas.push(text.to_string()),
             Event::MessageCommitted { message, .. } => committed.push(message),
             _ => {}
         }
     }
+    assert_eq!(
+        stages,
+        [
+            providers::ReplyStage::Connecting,
+            providers::ReplyStage::Saving
+        ]
+    );
     assert_eq!(deltas, (0..128).map(|n| n.to_string()).collect::<Vec<_>>());
     assert_eq!(committed.len(), 2);
     assert_eq!(committed[1].content, "Antigravity(burst)");
@@ -435,9 +444,33 @@ async fn delegates_models_health_login_and_catalog_updates() -> AppResult<()> {
 
 #[test]
 fn real_registry_resolves_only_supported_pairs_without_network_io() -> AppResult<()> {
-    let registry = ProviderRegistry::new(std::env::temp_dir());
+    let registry = ProviderRegistry::new(std::env::temp_dir())
+        .with_secret_store(std::sync::Arc::new(storage::InMemorySecretStore::default()));
     let ws = WorkspaceId(uuid::Uuid::nil());
+    for kind in [
+        ProviderKind::ChatGpt,
+        ProviderKind::Gemini,
+        ProviderKind::ClaudeDesktop,
+    ] {
+        let config = agent(B, ws, kind);
+        let provider = registry.resolve(&config)?;
+        assert_eq!(provider.provider_kind(), kind);
+        assert_eq!(provider.auth_channel(), config.auth_mode.channel());
+    }
     let mut config = agent(B, ws, ProviderKind::ChatGpt);
+    for legacy in [
+        ProviderKind::Gemini,
+        ProviderKind::ClaudeDesktop,
+        ProviderKind::Antigravity,
+    ] {
+        config.provider_kind = legacy;
+        assert!(registry.resolve(&config).is_err());
+    }
+    config.provider_kind = ProviderKind::ChatGpt;
+    config.auth_mode = AuthMode::WebSubscription {
+        profile_name: "work".into(),
+        session: SessionState::Ready,
+    };
     assert_eq!(
         registry.resolve(&config)?.auth_channel(),
         AuthChannel::WebSubscription
@@ -467,5 +500,200 @@ fn real_registry_resolves_only_supported_pairs_without_network_io() -> AppResult
         node_id: NodeId(uuid::Uuid::nil()),
     };
     assert!(registry.resolve(&config).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscription_login_switches_legacy_agents_and_disconnect_blocks_delivery() -> AppResult<()>
+{
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    for kind in [ProviderKind::Gemini, ProviderKind::ClaudeDesktop] {
+        let id = AgentId(uuid::Uuid::now_v7());
+        let mut legacy = agent(id, mesh.project, ProviderKind::ChatGpt);
+        legacy.provider_kind = kind;
+        e.create_agent(&legacy).await?;
+        let chat = e.create_chat(id, "Upgrade").await?;
+        e.open_login_browser(id).await?;
+        let connected = e.get_agent(id).await?;
+        assert!(matches!(
+            connected.auth_mode,
+            AuthMode::Subscription {
+                session: SessionState::Ready
+            }
+        ));
+        assert!(connected.selected_model.is_none());
+        assert_eq!(
+            e.refresh_models(id).await?[0].auth_channel,
+            AuthChannel::Subscription
+        );
+        e.logout_agent(id).await?;
+        assert_eq!(
+            e.agent_health(id).await?,
+            ProviderHealth::AwaitingManualLogin
+        );
+        assert!(matches!(
+            e.send_user_message(chat.id, "blocked").await,
+            Err(AppError::Auth(_))
+        ));
+        assert!(e.list_messages(chat.id).await?.is_empty());
+        e.open_login_browser(id).await?;
+        e.send_user_message(chat.id, "connected").await?;
+        e.wait_idle().await;
+        assert_eq!(e.list_messages(chat.id).await?.len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn oauth_models_and_history_are_account_and_chat_scoped() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let second = AgentId(uuid::Uuid::now_v7());
+    e.create_agent(&agent(second, mesh.project, ProviderKind::ChatGpt))
+        .await?;
+    e.create_agent(&agent(
+        AgentId(uuid::Uuid::now_v7()),
+        mesh.project,
+        ProviderKind::Gemini,
+    ))
+    .await?;
+    e.refresh_models(B).await?;
+    assert_eq!(e.load_cached_models(B).await?.len(), 1);
+    assert!(e.load_cached_models(second).await?.is_empty());
+    let chat = e.create_chat(B, "OAuth").await?;
+    let other = e.create_chat(B, "Separate").await?;
+    for (id, prompt) in [
+        (chat.id, "first"),
+        (other.id, "unrelated"),
+        (chat.id, "next"),
+    ] {
+        e.send_user_message(id, prompt).await?;
+        mesh.idle().await?;
+    }
+    let calls = mesh.probe.calls.lock().await;
+    assert!(calls[1].history.is_empty());
+    assert_eq!(
+        calls[2].history,
+        vec![("first".into(), "ChatGpt(first)".into())]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_selection_is_atomic_idempotent_and_resumes_in_a_new_session() -> AppResult<()> {
+    use storage::history::{Archive, Source};
+    let mesh = Mesh::new().await?;
+    let engine = &mesh.engine;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("conversations.json");
+    std::fs::write(
+        &path,
+        r#"[{"uuid":"old","name":"Ignore","chat_messages":[{"sender":"human","text":"Other"}]},
+        {"uuid":"picked","name":"Selected","chat_messages":[{"sender":"human","text":"Remember"},{"sender":"assistant","text":"Yes"},{"sender":"human","text":"Also this"}]}]"#,
+    )?;
+    let archive = Archive::from_files(Source::Claude, vec![path.clone()]).await?;
+    engine.create_edge(C, A, AUTO, None).await?;
+    assert!(engine.import_chats(B, &archive, &[1]).await.is_err());
+    assert!(engine.import_chats(C, &archive, &[1, 3]).await.is_err());
+    assert!(engine.list_chats(C).await?.is_empty());
+    let chat = engine.import_chats(C, &archive, &[1, 1]).await?.opened;
+    assert_eq!(engine.list_chats(C).await?.len(), 1);
+    let copy = engine.get_chat(chat).await?;
+    assert!(copy.external_thread_id.is_none());
+    assert_eq!(copy.title, "Selected");
+    assert_eq!(engine.list_messages(chat).await?.len(), 3);
+    assert!(mesh.probe.calls.lock().await.is_empty());
+    engine.send_user_message(chat, "continue").await?;
+    mesh.idle().await?;
+    let binding = engine.get_chat(chat).await?.external_thread_id;
+    assert!(binding.is_some());
+    let again = engine.import_chats(C, &archive, &[1]).await?;
+    assert_eq!(again.opened, chat);
+    assert_eq!(again.existing, 1);
+    assert_eq!(engine.list_messages(chat).await?.len(), 5);
+    engine.send_user_message(chat, "second").await?;
+    mesh.idle().await?;
+    {
+        let calls = mesh.probe.calls.lock().await;
+        let calls: Vec<_> = calls.iter().filter(|c| c.agent == C).collect();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0].history,
+            vec![
+                ("Remember".into(), "Yes".into()),
+                ("Also this".into(), String::new())
+            ]
+        );
+        assert!(calls[0].thread.is_none());
+        assert_eq!(calls[1].thread, binding);
+        assert!(calls[1].history.is_empty());
+    }
+    std::fs::write(
+        &path,
+        r#"[{"id":"gpt","title":"Test","current_node":"b","mapping":{"a":{"message":{"author":{"role":"user"},"content":{"parts":["Previous"]}}},"b":{"parent":"a","message":{"author":{"role":"assistant"},"content":{"parts":["Answer"]}}}}}]"#,
+    )?;
+    let gpt = Archive::from_files(Source::ChatGpt, vec![path]).await?;
+    let id = engine.import_chats(B, &gpt, &[0]).await?.opened;
+    for prompt in ["continue", "again"] {
+        engine.send_user_message(id, prompt).await?;
+        mesh.idle().await?;
+    }
+    let calls = mesh.probe.calls.lock().await;
+    let history: Vec<_> = calls
+        .iter()
+        .filter(|c| c.agent == B)
+        .map(|c| &c.history)
+        .collect();
+    assert_eq!(history[0], &[("Previous".to_owned(), "Answer".to_owned())]);
+    assert_eq!(history[1].len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn selected_model_belongs_to_one_thread_and_survives_binding() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let first = e.create_chat(B, "First").await?.id;
+    let second = e.create_chat(B, "Second").await?.id;
+    for (id, model) in [(first, "fast"), (second, "deep")] {
+        e.change_chat(id, ChatChange::Model(Some(ModelId(model.into()))))
+            .await?;
+    }
+    e.change_chat(first, ChatChange::Pin(true)).await?;
+    e.change_chat(first, ChatChange::Group(ChatGroup::Project(mesh.other)))
+        .await?;
+    for (id, model) in [(first, "fast"), (second, "deep"), (first, "fast")] {
+        e.send_user_message(id, "test").await?;
+        mesh.idle().await?;
+        let selected = Some(ModelId(model.into()));
+        let calls = mesh.probe.calls.lock().await;
+        assert_eq!(calls.last().and_then(|c| c.model.clone()), selected);
+        assert_eq!(
+            e.list_messages(id)
+                .await?
+                .last()
+                .and_then(|m| m.model_used.clone()),
+            selected
+        );
+    }
+    e.rename_chat(first, "Renamed").await?;
+    let directory = e.chat_directory().await?;
+    let (chat, prefs) = directory
+        .iter()
+        .find(|(c, _)| c.id == first)
+        .ok_or_else(|| AppError::NotFound("directory".into()))?;
+    assert_eq!(chat.agent_id, B);
+    assert!(chat.external_thread_id.is_some() && prefs.pinned);
+    assert_eq!(prefs.group, ChatGroup::Project(mesh.other));
+    e.delete_workspace(mesh.other).await?;
+    let (_, prefs) = e
+        .chat_directory()
+        .await?
+        .into_iter()
+        .find(|(c, _)| c.id == first)
+        .ok_or_else(|| AppError::NotFound("directory".into()))?;
+    assert_eq!(prefs.group, ChatGroup::Automatic);
+    assert_eq!(prefs.model, Some(ModelId("fast".into())));
     Ok(())
 }

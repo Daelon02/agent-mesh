@@ -23,6 +23,7 @@ pub const C: AgentId = AgentId(Uuid::from_u128(12));
 pub const LIMIT: Duration = Duration::from_secs(6);
 
 pub struct Call {
+    pub history: Vec<(String, String)>,
     pub agent: AgentId,
     pub thread: Option<String>,
     pub prompt: String,
@@ -67,6 +68,9 @@ impl AgentProvider for Mock {
     async fn health(&self) -> ProviderHealth {
         ProviderHealth::Ready
     }
+    async fn logout(&self) -> AppResult<()> {
+        Ok(())
+    }
     async fn open_login_browser(&self) -> AppResult<()> {
         self.probe.logins.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -102,6 +106,7 @@ impl AgentProvider for Mock {
             _ => "normal",
         };
         self.probe.calls.lock().await.push(Call {
+            history: request.history,
             agent: self.id,
             thread: request.external_thread_id,
             prompt: request.prompt,
@@ -150,8 +155,11 @@ pub fn agent(id: AgentId, workspace_id: WorkspaceId, provider_kind: ProviderKind
         provider_kind,
         name: format!("{provider_kind:?}"),
         auth_mode: match provider_kind {
-            ProviderKind::ChatGpt => AuthMode::WebSubscription {
-                profile_name: "work".into(),
+            ProviderKind::Gemini | ProviderKind::ClaudeDesktop => AuthMode::Subscription {
+                session: SessionState::Ready,
+            },
+            ProviderKind::ChatGpt => AuthMode::OAuth {
+                account_key: id.to_string(),
                 session: SessionState::Ready,
             },
             _ => AuthMode::LocalDesktop {

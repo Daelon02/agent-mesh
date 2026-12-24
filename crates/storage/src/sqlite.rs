@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use core_domain::{
     would_create_cycle_from_pairs, AgentConfig, AgentEdge, AgentId, AppError, AppResult,
-    AuthChannel, AuthMode, ChatId, ChatMessage, ChatThread, EdgeId, MessageId, MessageOrigin,
-    ModelDescriptor, NodeId, NodeTarget, ProviderKind, RemoteNodeConfig, Workspace, WorkspaceId,
+    AttachmentPreview, AuthChannel, AuthMode, ChatChange, ChatGroup, ChatId, ChatMessage,
+    ChatPreferences, ChatThread, EdgeId, MessageId, MessageOrigin, ModelDescriptor, ModelId,
+    NodeId, NodeTarget, ProviderKind, RemoteNodeConfig, Workspace, WorkspaceId,
 };
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteQueryResult},
@@ -164,6 +165,20 @@ enum EdgeWrite {
 
 #[async_trait]
 impl MeshRepository for SqliteRepository {
+    async fn message_links(&self, chat: ChatId) -> AppResult<Vec<crate::MessageLink>> {
+        // Both branches start from the selected chat instead of scanning all deliveries.
+        sqlx::query("WITH pairs AS (
+            SELECT s.id AS src, s.chat_id AS src_chat, d.id AS dst, d.chat_id AS dst_chat, d.source_edge_id AS edge
+            FROM messages s JOIN messages d ON d.source_message_id = s.id WHERE s.chat_id = ?1
+            UNION ALL
+            SELECT s.id, s.chat_id, d.id, d.chat_id, d.source_edge_id
+            FROM messages d JOIN messages s ON s.id = d.source_message_id WHERE d.chat_id = ?1
+        )
+        SELECT p.*, a.agent_id AS src_agent, b.agent_id AS dst_agent FROM pairs p
+        JOIN chats a ON a.id = p.src_chat JOIN chats b ON b.id = p.dst_chat ORDER BY p.dst")
+            .bind(chat.to_string()).try_map(codec::link).fetch_all(&self.pool).await.map_err(db)
+    }
+
     async fn delivery_exists(
         &self,
         source_message_id: MessageId,
@@ -217,14 +232,93 @@ impl MeshRepository for SqliteRepository {
     }
 
     async fn update_workspace(&self, value: &Workspace) -> AppResult<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let id = value.id.to_string();
+        let previous: String = sqlx::query_scalar("SELECT name FROM workspaces WHERE id=?")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        // Materialize existing name-based matches so a rename keeps the project together.
+        // SQLite lower() handles only ASCII, so fold these names just as the sidebar does.
+        let previous = previous.to_lowercase();
+        if previous != value.name.to_lowercase() {
+            let names: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT COALESCE(folder,folder_hint) FROM chats
+                 WHERE group_workspace_id IS NULL AND COALESCE(folder,folder_hint) IS NOT NULL",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+            let matched: Vec<_> = names
+                .into_iter()
+                .filter(|s| s.to_lowercase() == previous)
+                .collect();
+            if !matched.is_empty() {
+                sqlx::query(
+                    "UPDATE chats SET group_workspace_id=?,folder=NULL
+                    WHERE group_workspace_id IS NULL AND COALESCE(folder,folder_hint)
+                    IN (SELECT value FROM json_each(?))",
+                )
+                .bind(&id)
+                .bind(encode(&matched)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+        }
         changed(
             sqlx::query("UPDATE workspaces SET name = ? WHERE id = ?")
                 .bind(&value.name)
-                .bind(value.id.to_string())
-                .execute(&self.pool)
+                .bind(id)
+                .execute(&mut *tx)
                 .await,
             "workspace",
+        )?;
+        tx.commit().await.map_err(db)
+    }
+
+    async fn sidebar_projects(&self) -> AppResult<Vec<core_domain::SidebarProject>> {
+        sqlx::query(
+            "SELECT workspace_id,folder_key,folder_label,position,pinned FROM sidebar_projects",
         )
+        .try_map(codec::sidebar_project)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn save_project_order(&self, order: &[(ChatGroup, bool)]) -> AppResult<()> {
+        let rows = order
+            .iter()
+            .map(|(group, pinned)| match group {
+                ChatGroup::Project(id) => Ok((Some(id.to_string()), None, *pinned)),
+                ChatGroup::Folder(key) => Ok((None, Some(key), *pinned)),
+                _ => Err(AppError::Validation(
+                    "Only projects and folders can be reordered".into(),
+                )),
+            })
+            .collect::<AppResult<Vec<_>>>()?;
+        // One atomic write regardless of the number of projects. Leave folder labels untouched.
+        sqlx::query("INSERT INTO sidebar_projects(workspace_id,folder_key,pinned,position)
+            SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),key
+            FROM json_each(?) WHERE true
+            ON CONFLICT DO UPDATE SET position=excluded.position, pinned=excluded.pinned")
+            .bind(encode(&rows)?).execute(&self.pool).await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn rename_sidebar_folder(&self, key: &str, label: &str) -> AppResult<()> {
+        sqlx::query(
+            "INSERT INTO sidebar_projects(folder_key,folder_label) VALUES(?,?)
+            ON CONFLICT(folder_key) DO UPDATE SET folder_label=excluded.folder_label",
+        )
+        .bind(key)
+        .bind(label)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
     }
 
     async fn create_remote_node(&self, value: &RemoteNodeConfig) -> AppResult<()> {
@@ -324,6 +418,110 @@ impl MeshRepository for SqliteRepository {
         )
     }
 
+    async fn imported_message_count(&self, chat: ChatId) -> AppResult<usize> {
+        let count: Option<i64> =
+            sqlx::query_scalar("SELECT message_count FROM chat_imports WHERE chat_id = ?")
+                .bind(chat.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        usize::try_from(count.unwrap_or_default())
+            .map_err(|_| AppError::Storage("Invalid import size".into()))
+    }
+
+    async fn import_chats(
+        &self,
+        agent: AgentId,
+        chats: &[&crate::history::Conversation],
+        now: i64,
+    ) -> AppResult<crate::history::ImportResult> {
+        use uuid::Uuid;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut opened = None;
+        let mut created = Vec::new();
+        for chat in chats {
+            let key = chat.agent_key(agent);
+            let previous: Option<String> =
+                sqlx::query_scalar("SELECT chat_id FROM chat_imports WHERE source_key = ?")
+                    .bind(key.as_slice())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            if let Some(id) = previous {
+                // Enrich older imports without overwriting manual grouping or duplicating messages.
+                if let Some(hint) = &chat.folder_hint {
+                    sqlx::query(
+                        "UPDATE chats SET folder_hint=? WHERE id=? AND folder_hint IS NULL",
+                    )
+                    .bind(hint)
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                }
+                opened.get_or_insert(ChatId(
+                    Uuid::try_parse(&id)
+                        .map_err(|_| AppError::Storage("Invalid chat ID".into()))?,
+                ));
+                continue;
+            }
+            let id = ChatId(Uuid::now_v7());
+            let chat_id = id.to_string();
+            let start = chat
+                .entries
+                .first()
+                .and_then(|m| m.timestamp)
+                .unwrap_or(now)
+                .min(now);
+            sqlx::query(
+                "INSERT INTO chats (id,agent_id,title,created_at,folder_hint) VALUES(?,?,?,?,?)",
+            )
+            .bind(&chat_id)
+            .bind(agent.to_string())
+            .bind(&chat.title)
+            .bind(start)
+            .bind(&chat.folder_hint)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            sqlx::query(
+                "INSERT INTO chat_imports (chat_id,source_key,message_count) VALUES (?,?,?)",
+            )
+            .bind(&chat_id)
+            .bind(key.as_slice())
+            .bind(chat.entries.len() as i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            let mut at = start;
+            for entry in &chat.entries {
+                // Preserve branch order despite missing, skewed or equal export times.
+                at = entry.timestamp.unwrap_or(at).clamp(at, now);
+                sqlx::query(
+                    "INSERT INTO messages (id,chat_id,role,content,created_at) VALUES(?,?,?,?,?)",
+                )
+                .bind(Uuid::now_v7().to_string())
+                .bind(&chat_id)
+                .bind(tag(entry.role)?)
+                .bind(&entry.text)
+                .bind(at)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+            opened.get_or_insert(id);
+            created.push(id);
+        }
+        let opened =
+            opened.ok_or_else(|| AppError::Validation("Select at least one chat.".into()))?;
+        tx.commit().await.map_err(db)?;
+        Ok(crate::history::ImportResult {
+            opened,
+            existing: chats.len() - created.len(),
+            created,
+        })
+    }
+
     async fn create_chat(&self, value: &ChatThread) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO chats (id, agent_id, title, external_thread_id, created_at)
@@ -363,7 +561,43 @@ impl MeshRepository for SqliteRepository {
         self.write_edge(value, EdgeWrite::Update).await
     }
 
-    async fn insert_message(&self, value: &ChatMessage) -> AppResult<bool> {
+    async fn attachment_previews(
+        &self,
+        chat: ChatId,
+    ) -> AppResult<Vec<(MessageId, AttachmentPreview)>> {
+        sqlx::query(
+            "SELECT a.message_id, a.name, a.size, a.thumbnail
+            FROM messages m JOIN message_attachments a ON m.id = a.message_id
+            WHERE m.chat_id = ? ORDER BY m.created_at, m.id, a.ordinal",
+        )
+        .bind(chat.to_string())
+        .try_map(codec::preview)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn attachment_image(
+        &self,
+        message: MessageId,
+        ordinal: u32,
+    ) -> AppResult<Option<Vec<u8>>> {
+        sqlx::query_scalar(
+            "SELECT image_bytes FROM attachment_images WHERE message_id = ? AND ordinal = ?",
+        )
+        .bind(message.to_string())
+        .bind(ordinal)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn insert_with_attachments(
+        &self,
+        value: &ChatMessage,
+        records: &[crate::AttachmentRecord<'_>],
+    ) -> AppResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
         let (source, edge) = match value.origin {
             MessageOrigin::Direct => (None, None),
             MessageOrigin::Forwarded {
@@ -388,10 +622,38 @@ impl MeshRepository for SqliteRepository {
         .bind(edge)
         .bind(value.origin.delivery_key())
         .bind(value.created_at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(result.rows_affected() == 1)
+        let inserted = result.rows_affected() == 1;
+        if inserted {
+            for (index, record) in records.iter().enumerate() {
+                let preview = record.preview;
+                sqlx::query(
+                    "INSERT INTO message_attachments (message_id, ordinal, name, size, thumbnail)
+                    VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(value.id.to_string())
+                .bind(index as i64)
+                .bind(&preview.name)
+                .bind(preview.size)
+                .bind(preview.thumbnail.as_deref())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+                if let Some(image) = record.image {
+                    sqlx::query("INSERT INTO attachment_images (message_id, ordinal, image_bytes) VALUES (?, ?, ?)")
+                        .bind(value.id.to_string())
+                        .bind(index as i64)
+                        .bind(image)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db)?;
+                }
+            }
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(inserted)
     }
 
     async fn update_message(&self, value: &ChatMessage) -> AppResult<()> {
@@ -414,60 +676,46 @@ impl MeshRepository for SqliteRepository {
 
     async fn cache_models(
         &self,
-        provider: ProviderKind,
-        channel: AuthChannel,
-        node: NodeTarget,
+        p: ProviderKind,
+        c: AuthChannel,
+        n: NodeTarget,
         models: &[ModelDescriptor],
-        updated_at: i64,
+        ts: i64,
     ) -> AppResult<()> {
-        if models
-            .iter()
-            .any(|m| m.provider_kind != provider || m.auth_channel != channel)
-        {
-            return Err(AppError::Storage(
-                "model does not belong to cache scope".into(),
-            ));
-        }
-        let (provider, channel, node) = (tag(provider)?, tag(channel)?, scope(node));
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query("DELETE FROM cached_models WHERE provider_kind = ? AND auth_channel = ? AND node_scope = ?")
-            .bind(&provider).bind(&channel).bind(&node).execute(&mut *tx).await.map_err(db)?;
-        for model in models {
-            sqlx::query(
-                "INSERT INTO cached_models (provider_kind, auth_channel, node_scope,
-                model_id, display_name, tier_hint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&provider)
-            .bind(&channel)
-            .bind(&node)
-            .bind(&model.model_id.0)
-            .bind(&model.display_name)
-            .bind(&model.tier_hint)
-            .bind(updated_at)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        }
-        tx.commit().await.map_err(db)
+        self.save_catalog(p, c, None, n, models, ts).await
     }
-
     async fn load_cached_models(
         &self,
-        provider: ProviderKind,
-        channel: AuthChannel,
-        node: NodeTarget,
+        p: ProviderKind,
+        c: AuthChannel,
+        n: NodeTarget,
     ) -> AppResult<Vec<ModelDescriptor>> {
-        sqlx::query(
-            "SELECT * FROM cached_models WHERE provider_kind = ? AND auth_channel = ?
-                      AND node_scope = ? ORDER BY model_id",
+        self.read_catalog(p, c, None, n).await
+    }
+    async fn cache_agent_models(
+        &self,
+        a: &AgentConfig,
+        models: &[ModelDescriptor],
+        ts: i64,
+    ) -> AppResult<()> {
+        self.save_catalog(
+            a.provider_kind,
+            a.auth_mode.channel(),
+            account(a),
+            a.node_target,
+            models,
+            ts,
         )
-        .bind(tag(provider)?)
-        .bind(tag(channel)?)
-        .bind(scope(node))
-        .try_map(codec::model)
-        .fetch_all(&self.pool)
         .await
-        .map_err(db)
+    }
+    async fn load_agent_models(&self, a: &AgentConfig) -> AppResult<Vec<ModelDescriptor>> {
+        self.read_catalog(
+            a.provider_kind,
+            a.auth_mode.channel(),
+            account(a),
+            a.node_target,
+        )
+        .await
     }
 
     async fn get_workspace(&self, id: WorkspaceId) -> AppResult<Workspace> {
@@ -561,6 +809,112 @@ impl MeshRepository for SqliteRepository {
             .map_err(db)
     }
 
+    async fn chat_directory(&self) -> AppResult<Vec<(ChatThread, ChatPreferences)>> {
+        sqlx::query("SELECT c.* FROM chats c ORDER BY COALESCE(
+            (SELECT created_at FROM messages WHERE chat_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1),
+            c.created_at) DESC,c.id DESC").try_map(codec::directory_item).fetch_all(&self.pool).await.map_err(db)
+    }
+    async fn chat_model(&self, id: ChatId) -> AppResult<Option<ModelId>> {
+        let model: Option<String> = sqlx::query_scalar("SELECT chat_model FROM chats WHERE id=?")
+            .bind(id.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(model.map(ModelId))
+    }
+    async fn change_chat(&self, id: ChatId, change: &ChatChange) -> AppResult<()> {
+        let id = id.to_string();
+        match change {
+            ChatChange::Pin(pinned) => changed(
+                sqlx::query(
+                    "UPDATE chats SET pinned=?1, pin_order=CASE
+                    WHEN NOT ?1 THEN 0 WHEN pinned=1 THEN pin_order
+                    ELSE (SELECT COALESCE(MAX(pin_order),0)+1 FROM chats WHERE pinned=1)
+                    END WHERE id=?2",
+                )
+                .bind(pinned)
+                .bind(&id)
+                .execute(&self.pool)
+                .await,
+                "chat",
+            ),
+            ChatChange::PinBefore(anchor) | ChatChange::PinAfter(anchor) => {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+                let anchor = anchor.to_string();
+                let target: i64 =
+                    sqlx::query_scalar("SELECT pin_order FROM chats WHERE id=? AND pinned=1")
+                        .bind(&anchor)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(db)?;
+                if id == anchor {
+                    return tx.commit().await.map_err(db);
+                }
+                let old: i64 = sqlx::query_scalar("SELECT pin_order FROM chats WHERE id=?")
+                    .bind(&id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                // An unpinned source enters from the end. Shift only the affected interval.
+                let from = if old == 0 { i64::MAX } else { old };
+                let to = target + i64::from(matches!(change, ChatChange::PinAfter(_)))
+                    - i64::from(from < target);
+                if from != to {
+                    sqlx::query(
+                        "UPDATE chats SET pin_order=pin_order+?
+                        WHERE pinned=1 AND pin_order BETWEEN ? AND ? AND id<>?",
+                    )
+                    .bind(if to < from { 1 } else { -1 })
+                    .bind(from.min(to))
+                    .bind(from.max(to))
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                    sqlx::query("UPDATE chats SET pinned=1,pin_order=? WHERE id=?")
+                        .bind(to)
+                        .bind(&id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db)?;
+                }
+                tx.commit().await.map_err(db)
+            }
+            ChatChange::Group(group) => {
+                let (ws, folder) = match group {
+                    ChatGroup::Automatic => (None, None),
+                    ChatGroup::Ungrouped => (None, Some("")),
+                    ChatGroup::Project(ws) => (Some(ws.to_string()), None),
+                    ChatGroup::Folder(name) => (None, Some(name.as_str())),
+                };
+                changed(
+                    sqlx::query("UPDATE chats SET group_workspace_id=?,folder=? WHERE id=?")
+                        .bind(ws)
+                        .bind(folder)
+                        .bind(&id)
+                        .execute(&self.pool)
+                        .await,
+                    "chat",
+                )
+            }
+            ChatChange::Model(model) => {
+                let model = model.as_ref().map(|m| m.0.as_str());
+                let mut tx = self.pool.begin().await.map_err(db)?;
+                changed(
+                    sqlx::query("UPDATE chats SET chat_model=? WHERE id=?")
+                        .bind(model)
+                        .bind(&id)
+                        .execute(&mut *tx)
+                        .await,
+                    "chat",
+                )?;
+                // Seed future chats and the graph label without modifying sibling chats.
+                sqlx::query("UPDATE agents SET selected_model=? WHERE id=(SELECT agent_id FROM chats WHERE id=?)")
+                    .bind(model).bind(&id).execute(&mut *tx).await.map_err(db)?;
+                tx.commit().await.map_err(db)
+            }
+        }
+    }
     async fn list_chats(&self, agent: AgentId) -> AppResult<Vec<ChatThread>> {
         sqlx::query("SELECT * FROM chats WHERE agent_id = ? ORDER BY created_at, id")
             .bind(agent.to_string())
@@ -645,5 +999,82 @@ impl MeshRepository for SqliteRepository {
                 .await,
             "edge",
         )
+    }
+}
+
+fn account(agent: &AgentConfig) -> Option<&str> {
+    match &agent.auth_mode {
+        AuthMode::OAuth { account_key, .. } => Some(account_key),
+        _ => None,
+    }
+}
+// Namespaced channel tags preserve the original (provider, channel, node) key
+// while isolating models for different OAuth grants. No credentials here.
+fn catalog_tag(channel: AuthChannel, account: Option<&str>) -> AppResult<String> {
+    match account {
+        Some(key) => Ok(format!("OAuth:{key}")),
+        None => tag(channel),
+    }
+}
+impl SqliteRepository {
+    async fn save_catalog(
+        &self,
+        provider: ProviderKind,
+        channel: AuthChannel,
+        account: Option<&str>,
+        node: NodeTarget,
+        models: &[ModelDescriptor],
+        updated_at: i64,
+    ) -> AppResult<()> {
+        if models
+            .iter()
+            .any(|m| m.provider_kind != provider || m.auth_channel != channel)
+        {
+            return Err(AppError::Storage(
+                "model does not belong to cache scope".into(),
+            ));
+        }
+        let (provider, channel, node) =
+            (tag(provider)?, catalog_tag(channel, account)?, scope(node));
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query("DELETE FROM cached_models WHERE provider_kind = ? AND auth_channel = ? AND node_scope = ?")
+            .bind(&provider).bind(&channel).bind(&node).execute(&mut *tx).await.map_err(db)?;
+        for model in models {
+            sqlx::query(
+                "INSERT INTO cached_models (provider_kind, auth_channel, node_scope,
+                model_id, display_name, tier_hint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&provider)
+            .bind(&channel)
+            .bind(&node)
+            .bind(&model.model_id.0)
+            .bind(&model.display_name)
+            .bind(&model.tier_hint)
+            .bind(updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn read_catalog(
+        &self,
+        provider: ProviderKind,
+        channel: AuthChannel,
+        account: Option<&str>,
+        node: NodeTarget,
+    ) -> AppResult<Vec<ModelDescriptor>> {
+        sqlx::query(
+            "SELECT * FROM cached_models WHERE provider_kind = ? AND auth_channel = ?
+                      AND node_scope = ? ORDER BY model_id",
+        )
+        .bind(tag(provider)?)
+        .bind(catalog_tag(channel, account)?)
+        .bind(scope(node))
+        .try_map(codec::model)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
     }
 }

@@ -4,8 +4,8 @@ use crate::{
 };
 use core_domain::{
     would_create_cycle, AgentConfig, AgentEdge, AgentId, AppError, AppResult, AuthChannel,
-    AuthMode, ChatId, ChatMessage, ChatThread, EdgeId, EdgeMode, ModelDescriptor, ProviderKind,
-    RunState, Workspace, WorkspaceId,
+    AuthMode, ChatChange, ChatGroup, ChatId, ChatMessage, ChatPreferences, ChatThread, EdgeId,
+    EdgeMode, ModelDescriptor, ProviderKind, RunState, Workspace, WorkspaceId,
 };
 use providers::ProviderHealth;
 use std::collections::HashSet;
@@ -32,6 +32,12 @@ fn validate_agent(agent: &AgentConfig) -> AppResult<()> {
         ) | (
             ProviderKind::ChatGpt | ProviderKind::ClaudeDesktop,
             AuthChannel::WebSubscription
+        ) | (
+            ProviderKind::ChatGpt | ProviderKind::Gemini | ProviderKind::ClaudeDesktop,
+            AuthChannel::OAuth
+        ) | (
+            ProviderKind::Gemini | ProviderKind::ClaudeDesktop,
+            AuthChannel::Subscription
         )
     ) {
         return Err(AppError::Validation(
@@ -39,6 +45,7 @@ fn validate_agent(agent: &AgentConfig) -> AppResult<()> {
         ));
     }
     match &agent.auth_mode {
+        AuthMode::OAuth { account_key, .. } => providers::oauth::validate_account_key(account_key),
         AuthMode::WebSubscription { profile_name, .. } => validate_text(profile_name),
         AuthMode::LocalDesktop {
             endpoint: Some(url),
@@ -85,6 +92,64 @@ impl MeshOrchestrator {
         self.repo.update_workspace(workspace).await?;
         self.emit(Event::Updated(Entity::Workspace(workspace.id)));
         Ok(())
+    }
+
+    pub async fn sidebar_projects(&self) -> AppResult<Vec<core_domain::SidebarProject>> {
+        self.repo.sidebar_projects().await
+    }
+
+    pub async fn save_project_order(&self, order: &[(ChatGroup, bool)]) -> AppResult<()> {
+        let mut seen = HashSet::new();
+        for (key, _) in order {
+            match key {
+                ChatGroup::Project(_) => {}
+                ChatGroup::Folder(folder) => validate_text(folder)?,
+                _ => return Err(AppError::Validation("Choose a project or folder".into())),
+            }
+            if !seen.insert(key) {
+                return Err(AppError::Validation(
+                    "Duplicate project in sidebar order".into(),
+                ));
+            }
+        }
+        self.repo.save_project_order(order).await?;
+        self.emit(Event::SidebarProjectsUpdated);
+        Ok(())
+    }
+
+    pub async fn rename_group(&self, key: &ChatGroup, name: &str) -> AppResult<()> {
+        let name = name.trim();
+        validate_text(name)?;
+        if name.chars().count() > 100 || name.contains(char::is_control) {
+            return Err(AppError::Validation(
+                "Use a name of up to 100 characters".into(),
+            ));
+        }
+        let folded = name.to_lowercase();
+        if self
+            .list_workspaces()
+            .await?
+            .iter()
+            .any(|w| key != &ChatGroup::Project(w.id) && w.name.to_lowercase() == folded)
+        {
+            return Err(AppError::Validation(
+                "This project name is already in use".into(),
+            ));
+        }
+        match key {
+            ChatGroup::Project(id) => {
+                let mut ws = self.get_workspace(*id).await?;
+                ws.name = name.to_owned();
+                self.update_workspace(&ws).await
+            }
+            ChatGroup::Folder(folder) => {
+                validate_text(folder)?;
+                self.repo.rename_sidebar_folder(folder, name).await?;
+                self.emit(Event::SidebarProjectsUpdated);
+                Ok(())
+            }
+            _ => Err(AppError::Validation("Choose a project or folder".into())),
+        }
     }
 
     pub async fn delete_workspace(&self, id: WorkspaceId) -> AppResult<()> {
@@ -161,6 +226,60 @@ impl MeshOrchestrator {
         Ok(())
     }
 
+    /// Importing never starts a run, forwards a message or binds a vendor ID.
+    pub async fn import_chats(
+        &self,
+        agent_id: AgentId,
+        archive: &storage::history::Archive,
+        selected: &[usize],
+    ) -> AppResult<storage::history::ImportResult> {
+        let mut unique = HashSet::new();
+        let selected: Vec<_> = selected
+            .iter()
+            .copied()
+            .filter(|i| unique.insert(*i))
+            .map(|i| {
+                archive
+                    .chats
+                    .get(i)
+                    .ok_or_else(|| AppError::Validation("Invalid chat selection".into()))
+            })
+            .collect::<AppResult<_>>()?;
+        if selected.is_empty() {
+            return Err(AppError::Validation("Select at least one chat.".into()));
+        }
+        for chat in &selected {
+            validate_text(&chat.title)?;
+            for entry in &chat.entries {
+                if !matches!(
+                    entry.role,
+                    core_domain::MessageRole::User | core_domain::MessageRole::Assistant
+                ) {
+                    return Err(AppError::Validation("Unsupported message role".into()));
+                }
+                validate_text(&entry.text)?;
+            }
+        }
+        let _guard = self.state.lock().await;
+        let agent = self.get_agent(agent_id).await?;
+        if storage::history::Source::for_agent(agent.provider_kind) != archive.source {
+            return Err(AppError::Validation(
+                "Select an agent matching the archive provider.".into(),
+            ));
+        }
+        let result = self
+            .repo
+            .import_chats(agent_id, &selected, now_ms()?)
+            .await?;
+        if !result.created.is_empty() {
+            self.emit(Event::ChatsImported {
+                agent_id,
+                count: result.created.len(),
+            });
+        }
+        Ok(result)
+    }
+
     pub async fn create_chat(&self, agent_id: AgentId, title: &str) -> AppResult<ChatThread> {
         let _guard = self.state.lock().await;
         self.repo.get_agent(agent_id).await?;
@@ -185,11 +304,43 @@ impl MeshOrchestrator {
     pub async fn get_chat(&self, id: ChatId) -> AppResult<ChatThread> {
         self.repo.get_chat(id).await
     }
+    pub async fn chat_directory(&self) -> AppResult<Vec<(ChatThread, ChatPreferences)>> {
+        self.repo.chat_directory().await
+    }
+    pub async fn change_chat(&self, id: ChatId, change: ChatChange) -> AppResult<()> {
+        let state = self.state.lock().await;
+        match &change {
+            ChatChange::Model(model) => {
+                state.ensure_idle(id)?;
+                if let Some(model) = model {
+                    validate_text(&model.0)?;
+                }
+            }
+            ChatChange::Group(ChatGroup::Folder(name)) => {
+                validate_text(name)?;
+                if name.chars().count() > 100 || name.contains(char::is_control) {
+                    return Err(AppError::Validation(
+                        "Use a folder name of up to 100 characters.".into(),
+                    ));
+                }
+            }
+            ChatChange::Group(ChatGroup::Project(ws)) => {
+                self.get_workspace(*ws).await?;
+            }
+            _ => {}
+        }
+        self.repo.change_chat(id, &change).await?;
+        self.emit(Event::Updated(Entity::Chat(id)));
+        Ok(())
+    }
     pub async fn list_chats(&self, agent: AgentId) -> AppResult<Vec<ChatThread>> {
         self.repo.list_chats(agent).await
     }
     pub async fn list_messages(&self, id: ChatId) -> AppResult<Vec<ChatMessage>> {
         self.repo.list_messages(id).await
+    }
+    pub async fn message_links(&self, id: ChatId) -> AppResult<Vec<storage::MessageLink>> {
+        self.repo.message_links(id).await
     }
 
     pub async fn rename_chat(&self, id: ChatId, title: &str) -> AppResult<()> {
@@ -288,15 +439,10 @@ impl MeshOrchestrator {
 
     pub async fn refresh_models(&self, agent_id: AgentId) -> AppResult<Vec<ModelDescriptor>> {
         let agent = self.get_agent(agent_id).await?;
+        require_connection(&agent)?;
         let models = self.provider(&agent)?.list_models().await?;
         self.repo
-            .cache_models(
-                agent.provider_kind,
-                agent.auth_mode.channel(),
-                agent.node_target,
-                &models,
-                now_ms()?,
-            )
+            .cache_agent_models(&agent, &models, now_ms()?)
             .await?;
         self.emit(Event::ModelsUpdated {
             agent_id,
@@ -307,26 +453,117 @@ impl MeshOrchestrator {
 
     pub async fn load_cached_models(&self, agent_id: AgentId) -> AppResult<Vec<ModelDescriptor>> {
         let agent = self.get_agent(agent_id).await?;
-        self.repo
-            .load_cached_models(
-                agent.provider_kind,
-                agent.auth_mode.channel(),
-                agent.node_target,
-            )
-            .await
+        self.repo.load_agent_models(&agent).await
     }
 
     pub async fn open_login_browser(&self, agent_id: AgentId) -> AppResult<()> {
-        self.provider(&self.get_agent(agent_id).await?)?
-            .open_login_browser()
+        let agent = self.get_agent(agent_id).await?;
+        let report = |stage| self.emit(Event::LoginProgress { agent_id, stage });
+        // Do not reuse a cached API model or credential for an existing subscription agent.
+        // Commit the switch only after successful native authentication.
+        if matches!(
+            agent.provider_kind,
+            ProviderKind::Gemini | ProviderKind::ClaudeDesktop
+        ) && matches!(agent.auth_mode, AuthMode::OAuth { .. })
+        {
+            let mut connection = agent.clone();
+            connection.auth_mode = AuthMode::Subscription {
+                session: core_domain::SessionState::Ready,
+            };
+            connection.selected_model = None;
+            self.provider(&connection)?
+                .login_with_progress(&report)
+                .await?;
+            report(providers::LoginStage::LoadingModels);
+            let state = self.state.lock().await;
+            let mut latest = self.get_agent(agent_id).await?;
+            if latest.auth_mode != agent.auth_mode
+                || latest.provider_kind != agent.provider_kind
+                || state.active.values().any(|run| run.agent == agent_id)
+                || self
+                    .list_chats(agent_id)
+                    .await?
+                    .iter()
+                    .any(|chat| chat.external_thread_id.is_some())
+            {
+                return Err(AppError::Validation(
+                    "Agent changed or has bound chats. Create a new subscription agent.".into(),
+                ));
+            }
+            latest.auth_mode = connection.auth_mode;
+            latest.selected_model = None;
+            self.repo.update_agent(&latest).await?;
+            self.emit(Event::Updated(Entity::Agent(agent_id)));
+            return Ok(());
+        }
+        self.provider(&agent)?.login_with_progress(&report).await?;
+        report(providers::LoginStage::LoadingModels);
+        self.session(&agent, core_domain::SessionState::Ready).await
+    }
+
+    pub async fn logout_agent(&self, agent_id: AgentId) -> AppResult<()> {
+        let agent = self.get_agent(agent_id).await?;
+        self.provider(&agent)?.logout().await?;
+        self.repo.cache_agent_models(&agent, &[], now_ms()?).await?;
+        self.session(&agent, core_domain::SessionState::Disconnected)
             .await
     }
 
+    async fn session(&self, agent: &AgentConfig, new: core_domain::SessionState) -> AppResult<()> {
+        let _guard = self.state.lock().await;
+        let mut latest = self.get_agent(agent.id).await?;
+        if latest.provider_kind != agent.provider_kind {
+            return Ok(());
+        }
+        let session = match (&agent.auth_mode, &mut latest.auth_mode) {
+            (
+                AuthMode::OAuth { account_key: a, .. },
+                AuthMode::OAuth {
+                    account_key: b,
+                    session,
+                },
+            ) if a == b => session,
+            (AuthMode::Subscription { .. }, AuthMode::Subscription { session }) => session,
+            _ => return Ok(()),
+        };
+        if *session != new {
+            *session = new;
+            self.repo.update_agent(&latest).await?;
+            self.emit(Event::Updated(Entity::Agent(agent.id)));
+        }
+        Ok(())
+    }
+
+    pub async fn agent_usage(&self, agent_id: AgentId) -> AppResult<providers::usage::Usage> {
+        let agent = self.get_agent(agent_id).await?;
+        require_connection(&agent)?;
+        let provider = self.provider(&agent)?;
+        tokio::time::timeout(std::time::Duration::from_secs(25), provider.usage())
+            .await
+            .map_err(|_| AppError::Provider("Quota check timed out".into()))?
+    }
+
     pub async fn agent_health(&self, agent_id: AgentId) -> AppResult<ProviderHealth> {
-        Ok(self
-            .provider(&self.get_agent(agent_id).await?)?
-            .health()
-            .await)
+        let agent = self.get_agent(agent_id).await?;
+        if require_connection(&agent).is_err() {
+            return Ok(ProviderHealth::AwaitingManualLogin);
+        }
+        let health = self.provider(&agent)?.health().await;
+        match health {
+            ProviderHealth::Ready => {
+                self.session(&agent, core_domain::SessionState::Ready)
+                    .await?
+            }
+            ProviderHealth::AwaitingManualLogin => {
+                self.session(&agent, core_domain::SessionState::AwaitingManualLogin)
+                    .await?
+            }
+            ProviderHealth::Unavailable => {
+                self.session(&agent, core_domain::SessionState::Disconnected)
+                    .await?
+            }
+        }
+        Ok(health)
     }
 
     pub async fn graph_snapshot(&self, scope: GraphScope) -> AppResult<GraphSnapshot> {
@@ -366,11 +603,41 @@ impl MeshOrchestrator {
                 agent,
             })
             .collect();
+        let runs = state
+            .active
+            .iter()
+            .filter(|(_, r)| {
+                scope == GraphScope::AllProjects || scope == GraphScope::Project(r.workspace)
+            })
+            .map(|(&chat_id, r)| crate::LiveRun {
+                chat_id,
+                run_id: r.run_id,
+                incoming: r.incoming.filter(|id| visible.contains(id)),
+                queued: r
+                    .queue
+                    .iter()
+                    .map(|item| item.edge.id)
+                    .filter(|id| visible.contains(id))
+                    .collect(),
+            })
+            .collect();
         Ok(GraphSnapshot {
+            runs,
             workspaces,
             nodes,
             edges,
             pending_approvals,
         })
     }
+}
+
+pub(super) fn require_connection(agent: &AgentConfig) -> AppResult<()> {
+    if let AuthMode::Subscription { session } = &agent.auth_mode {
+        if *session != core_domain::SessionState::Ready {
+            return Err(AppError::Auth(
+                "Connect this agent with Login first.".into(),
+            ));
+        }
+    }
+    Ok(())
 }

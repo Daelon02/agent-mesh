@@ -1,0 +1,36 @@
+[env]
+AGENT_MESH_CODEX_MANAGE_USAGE = "https://chatgpt.com/codex/settings/usage"
+AGENT_MESH_CLAUDE_MANAGE_USAGE = "https://claude.ai/settings/usage"
+AGENT_MESH_GOOGLE_MANAGE_USAGE = "https://antigravity.google/docs/plans/"
+AGENT_MESH_AGY_RELEASES = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/"
+AGENT_MESH_AGY_ARTIFACTS = "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
+AGENT_MESH_CLAUDE_RELEASES = "https://downloads.claude.ai/claude-code-releases/"
+# Only public protocol metadata. Never put issued client IDs or secrets in build variables.
+AGENT_MESH_PUBLIC_OAUTH_PRESETS = '''
+{
+  "ChatGpt": {
+    "client_id": "dynamic_agent_client",
+    "authorize_url": "https://auth.openai.com/api/accounts/authorize",
+    "token_url": "https://auth.openai.com/api/accounts/oauth/token",
+    "oidc_issuer": "https://auth.openai.com",
+    "api_base_url": "https://api.openai.com/v1",
+    "models_path": "models",
+    "scopes": ["openid", "profile", "email", "offline_access", "resource.invoke", "chatgpt.tokens.use.direct"],
+    "extra_auth_params": {
+      "agent_name_hint": "Agent Mesh",
+      "resource": "https://api.openai.com/v1"
+    },
+    "protocol": "OpenAiResponses"
+  },
+  "Gemini": {
+    "client_id": "",
+    "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "api_base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "models_path": "models",
+    "scopes": ["https://www.googleapis.com/auth/cloud-platform"],
+    "extra_auth_params": {"access_type":"offline","prompt":"select_account consent"},
+    "protocol": "GeminiGenerateContent"
+  }
+}
+'''

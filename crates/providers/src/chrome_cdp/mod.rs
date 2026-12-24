@@ -159,7 +159,7 @@ async fn generate(tab: &mut Tab, s: &Selectors, request: &ChatRequest) -> AppRes
     let submitted: bool = tab
         .evaluate(
             json!({"action":"submit","selectors":s,"thread":request.external_thread_id,
-        "model":request.model,"prompt":request.combined_prompt()}),
+        "model":request.model,"prompt":request.combined_prompt(),"images":request.images}),
         )
         .await?;
     if !submitted {

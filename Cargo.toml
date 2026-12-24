@@ -5,6 +5,7 @@ members = [
     "crates/storage",
     "crates/providers",
     "crates/orchestrator",
+    "crates/ui-iced",
 ]
 resolver = "2"
 
@@ -20,6 +21,22 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+quick-xml = "0.38"
+pdf-extract = "0.10"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+unicode-segmentation = "1"
+base64 = "0.22"
+getrandom = "0.3"
+sha2 = "0.10"
+iced = { version = "0.13.1", default-features = false, features = ["tiny-skia", "tokio", "canvas", "fira-sans", "advanced", "image-without-codecs"] }
+orchestrator = { path = "crates/orchestrator" }
+telemetry = { path = "crates/telemetry" }
 async-trait = "0.1"
 core-domain = { path = "crates/core-domain" }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
