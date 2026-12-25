@@ -241,8 +241,8 @@ async fn browser_registration_verifies_identity_before_confirming_login() -> Tes
     tokio::fs::write(&f.provider.flow.path, json!({"ChatGpt":cfg}).to_string()).await?;
     let key = PrivateKey::try_generate()?;
     let jwks = json!({"keys":[{"kty":"RSA","kid":"test","alg":"RS256",
-        "n":URL_SAFE_NO_PAD.encode(key.n().to_be_bytes()),
-        "e":URL_SAFE_NO_PAD.encode(key.e().to_be_bytes())}]});
+        "n":URL_SAFE_NO_PAD.encode(key.n().to_be_bytes_trimmed_vartime()),
+        "e":URL_SAFE_NO_PAD.encode(key.e().to_be_bytes_trimmed_vartime())}]});
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("test".into());
     let signing = EncodingKey::from_rsa_der(key.to_pkcs1_der()?.as_bytes());
