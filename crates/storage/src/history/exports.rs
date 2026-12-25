@@ -45,7 +45,7 @@ pub(super) fn read(source: Source, paths: Vec<PathBuf>) -> AppResult<Archive> {
             let mut zip = zip::ZipArchive::new(f).map_err(bad_zip)?;
             for index in 0..zip.len() {
                 let entry = zip.by_index_raw(index).map_err(bad_zip)?;
-                if !conversation_file(entry.name()) {
+                if !conversation_file(&entry.name().map_err(bad_zip)?) {
                     continue;
                 }
                 drop(entry);
