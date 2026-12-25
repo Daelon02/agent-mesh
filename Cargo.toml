@@ -74,7 +74,7 @@ providers = { path = "crates/providers" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 storage = { path = "crates/storage" }
 tempfile = { version = "3", default-features = false }
 thiserror = "2"
