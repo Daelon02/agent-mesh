@@ -24,6 +24,7 @@ pub(super) enum Icon {
     Down,
     Right,
     Plus,
+    Check,
     Send,
     Stop,
     Settings,
@@ -82,6 +83,7 @@ impl Icon {
         };
         use Icon::*;
         match self {
+            Check => line(&[(3., 9.), (7., 13.), (15., 5.)]),
             Plus => {
                 line(&[(3., 9.), (15., 9.)]);
                 line(&[(9., 3.), (9., 15.)]);

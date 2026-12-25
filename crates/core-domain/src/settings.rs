@@ -39,15 +39,46 @@ pub enum RemoteAccessMode {
     LoopbackOnly {
         port: u16,
     },
+    TailscaleOnly {
+        port: u16,
+    },
     Lan {
         port: u16,
     },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteSessionTtl {
+    Days7,
+    #[default]
+    Days30,
+    Days90,
+}
+impl RemoteSessionTtl {
+    pub fn days(self) -> u64 {
+        match self {
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteControlSettings {
     pub mode: RemoteAccessMode,
+    pub tls_enabled: bool,
+    pub session_ttl: RemoteSessionTtl,
+}
+impl Default for RemoteControlSettings {
+    fn default() -> Self {
+        Self {
+            mode: RemoteAccessMode::Disabled,
+            tls_enabled: true,
+            session_ttl: RemoteSessionTtl::default(),
+        }
+    }
 }
 
 /// Only non-credential preferences belong here. Instructions go to every agent.
@@ -82,7 +113,9 @@ impl AppSettings {
     pub fn validate(&self) -> AppResult<()> {
         if matches!(
             self.remote_control.mode,
-            RemoteAccessMode::LoopbackOnly { port: 0 } | RemoteAccessMode::Lan { port: 0 }
+            RemoteAccessMode::LoopbackOnly { port: 0 }
+                | RemoteAccessMode::Lan { port: 0 }
+                | RemoteAccessMode::TailscaleOnly { port: 0 }
         ) {
             return Err(AppError::Validation("Use a port from 1 to 65535.".into()));
         }

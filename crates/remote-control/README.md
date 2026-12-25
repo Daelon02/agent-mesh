@@ -1,19 +1,24 @@
 # Agent Mesh Remote Control
 
-The desktop process runs the HTTP and WebSocket server. Browser assets are compiled into the executable. No build step for the web UI, internet-facing relay or separate database is required.
+The desktop hosts the browser UI, HTTPS API and WebSocket. Access is off by default. The desktop must remain open. The server uses TLS 1.3 by default, including on upgrades from older settings. Pair existing browsers again after upgrading.
 
 ## Connect a browser
 
 1. Open **Settings → Remote Control** on the computer running Agent Mesh.
-2. Select **This device only** for a browser on the same computer, or **Local Network & Tailscale** for another device. Choose a free TCP port (default 8787) and press **Apply**.
-3. Select a reachable address. For a phone, use the computer’s LAN or VPN address. The loopback address always points to the device opening the link.
-4. Scan **Show QR** or open the link from **Copy Pairing Link**. **Copy URL** alone opens the login page, where you can paste the pairing link or its token.
-5. Compare the six digits on the phone with the request under **Trusted devices** on the computer. Choose **Trust** only if they match and you initiated the request. Reject unknown requests. Requests expire after five minutes.
-6. Keep Agent Mesh open. Reopen the same address in the same browser profile for up to 90 days. Clearing cookies, changing browsers or connecting from an older release requires a new pairing.
+2. Keep **TLS (HTTPS/WSS)** on and select the interface. **This device only** binds IPv4 loopback. **VPN / Tailscale only** binds one assigned address in `100.64.0.0/10` and fails closed when none exists. **Local Network (LAN)** listens on all IPv4 interfaces. Specify a free port, choose 7, 30 (default) or 90 days, then press **Apply**.
+3. Choose an address reachable from the phone. Selecting a LAN address changes the links only. Use the same address, port and browser profile when returning.
+4. Use **Show QR** or **Copy Pairing Link**. Each link is single-use and expires after 90 seconds. At most three are live. **Hide QR** and **New QR** invalidate all unused links. **Copy URL** copies just the address.
+5. Before accepting the local certificate, compare the SHA-256 fingerprint shown by the browser certificate viewer with the value on the desktop. If verification is unavailable or it differs, stop. A page served by an impostor can also display forged digits. The short comparison code alone cannot authenticate the page.
+6. Compare the six digits on both screens under **Trusted devices**. Requests expire in five minutes. Check the key binding, choose the narrowest appropriate scope, then press **Trust** only for your own request. Reject unexpected requests.
+7. Use **Revoke access** to disconnect one browser. **Rotate Token** revokes all approvals for devices and outstanding links. **Off → Apply** stops listening without forgetting approved devices.
 
-Use **Revoke access** to disconnect a single browser, including its live sockets. **Rotate Token** invalidates all links, pending requests and trusted browsers. **Off → Apply** stops the listener and disables startup while retaining approved browsers.
+## Security boundaries
 
-LAN mode binds every IPv4 interface. Selecting an address changes the link and QR only. HTTP and WebSocket traffic has no built-in TLS. Restrict inbound traffic to trusted peers with the host firewall, preferably over Tailscale or WireGuard. Do not forward the port to the public internet. A paired device can see all projects and send messages using the desktop accounts. Treat pairing links, clipboard contents and visible QR codes as credentials.
+- Use a private VPN and restrict inbound traffic with the host firewall. Do not expose the port to the internet. The VPN address range alone cannot verify which software owns an interface. Disabling TLS allows plaintext HTTP and WS. LAN browsers without WebCrypto can then use cookie-only pairing, which does not resist traffic interception.
+- The local TLS identity uses P-256 with a key in the OS keyring under `remote_control_tls_key`. The certificate covers localhost, loopback and discovered private LAN and VPN IPv4 addresses. Changes to this set or renewal can change the fingerprint. Recheck it at each browser warning. The pure Rust TLS provider [rustls-rustcrypto](https://github.com/RustCrypto/rustls-rustcrypto) is pre-release and its authors caution against production use.
+- HTTPS requires a browser key. A non-exportable WebCrypto private key lives in IndexedDB in the browser origin. This protects against copying a cookie alone. It does not protect a compromised browser or operating system. Clearing browser data requires another pairing.
+- **Full access** includes all chats. **Approvals only** allows agent names, pending decisions and the approve/reject actions without previews or history. **Projects** restricts resources by the owning agent’s workspace, independent of sidebar grouping. Both endpoints of a visible edge must be allowed. An empty project selection grants access to no chats. Scope changes close active sockets and invalidate unused challenges for that browser.
+- The desktop keyring stores trusted credential digests, public keys, expiry, scope and pairing metadata under `remote_control_trusted_devices`. The private generation secret `remote_control_server_token` invalidates old records upon rotation. It never grants browser access. Audit events omit prompts, credentials, key material, links and comparison codes.
 
 ## Shared drafts and attachments
 
@@ -25,9 +30,10 @@ Tap a thumbnail to view the image. Pinch, scroll or use the zoom controls. Tap a
 
 ## Session and API behavior
 
-- The server stores its 32-byte random credential in the OS keyring as `remote_control_server_token`. Settings persist only the access mode and port. The shared key survives an ordinary restart.
-- The browser removes the URL fragment and posts its token to `/api/v1/auth/pair`. The server sets an HttpOnly, SameSite=Strict cookie for this profile. A pending request receives HTTP 202 and can poll `GET /api/v1/auth/status`. Only the native desktop can grant access. The pairing token alone never authorizes the chat API or WebSocket.
-- The OS keyring stores the approved credential digests and device metadata under `remote_control_trusted_devices`. Only approved device credentials are accepted as cookies or Bearer tokens. A copied credential can represent the same browser. The platform and pairing IP are informational.
+- The client removes the ticket fragment from the URL and posts `ticket` and `pubkey` (base64url DER SPKI) to `/api/v1/auth/pair`. The ticket is consumed under a lock. The response sets an HttpOnly, SameSite=Strict cookie with Secure and a host-only prefix on HTTPS. HTTP 202 means desktop approval is pending. Poll `GET /api/v1/auth/status` for this device only.
+- The six-digit code uses SHA-256 over the uppercase colon-separated certificate fingerprint (empty for HTTP), SPKI bytes and the SHA-256 digest of the raw ticket. Interpret the result as a big-endian unsigned integer modulo one million and left-pad with zeroes.
+- For each protected request, including reads and file downloads, POST to `/api/v1/auth/challenge` using the device cookie. Sign the UTF-8 string `mesh-v1\n{nonce}\n{METHOD}\n{path}` with ECDSA P-256 and SHA-256. Send the nonce in `X-Mesh-Nonce` and the base64url raw signature in `X-Mesh-Signature`. Nonces are single-use for 30 seconds. TLS provides body integrity.
+- For WSS, make a signed POST to `/api/v1/auth/ws-ticket`. Use the returned `ws_ticket` once within 30 seconds as the `mesh.<ws_ticket>` WebSocket subprotocol with the same credential. Credentials never appear in URL queries.
 - The server allows up to 32 entries including up to eight pending requests. Nine consecutive invalid pairing attempts from an IP within one minute trigger HTTP 429. Foreign browser origins are rejected. The client count reflects open WebSockets, including multiple tabs.
 - Read `GET /api/v1/chats/{id}/draft` for text, attachments, revision, files_version and instance. Include the returned instance in the `X-Mesh-Instance` header for each draft write. Under that chat, use `PATCH /draft/{revision}` for JSON text, `PUT /draft/{revision}` to replace text and files with multipart form data, or `POST /draft/{revision}/send` to submit the saved version. A stale revision or server instance returns HTTP 412. Fetch the current draft before resolving a conflict. Read files at `GET /draft/{files_version}/files/{ordinal}/{kind}` with kind `original` or `preview`. The socket event `DraftChanged` carries the chat ID and revision only.
 - Read `GET /api/v1/snapshot` for projects, agents, models, chats, runs, approvals and edges. Read `GET /api/v1/chats/{id}/messages` for committed messages and forwarding lineage.

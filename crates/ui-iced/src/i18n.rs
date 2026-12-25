@@ -15,12 +15,28 @@ impl Translate for UiLanguage {
             return english;
         }
         match english {
+            "VPN / Tailscale only" => "Лише VPN / Tailscale",
+            "Local Network (LAN)" => "Локальна мережа (LAN)",
+            "Recommended" => "Рекомендовано",
+            "Session lifetime" => "Тривалість сеансу",
+            "On" => "Увімкнено",
+            "HTTP does not encrypt chats or protect cookies. Use HTTPS on untrusted networks." => "HTTP не шифрує чати й не захищає файли cookie. У недовірених мережах використовуйте HTTPS.",
+            "Certificate fingerprint (SHA-256)" => "Відбиток сертифіката (SHA-256)",
+            "On first use, compare this fingerprint with the certificate in your browser before accepting it. Stop if they differ." => "Під час першого входу звірте цей відбиток із сертифікатом у браузері. Приймайте сертифікат лише за повного збігу.",
+            "Pairing links expire in 90 seconds. Match the six digits before trusting a device." => "Одноразове посилання діє 90 секунд. Перш ніж довіряти пристрою, звірте шість цифр.",
+            "New QR" => "Новий QR-код",
+            "Key-bound" => "Прив’язано до ключа",
+            "Scope" => "Доступ",
+            "Full access" => "Повний доступ",
+            "Approvals only" => "Лише погодження",
+            "Select projects to grant access." => "Виберіть проєкти, до яких надаєте доступ.",
+            remote_control::NO_VPN => "Немає VPN-адреси в діапазоні 100.64.0.0/10. Підключіть Tailscale і повторіть спробу.",
             "Trusted devices" => "Довірені пристрої",
             "Trust" => "Довіряти",
             "No paired devices" => "Немає підключених пристроїв",
             "Revoke access" => "Відкликати доступ",
-            "Only approved browsers can connect. Requests expire in 5 minutes. Trust lasts 90 days." => "Доступ мають лише схвалені браузери. Запит діє 5 хвилин, довіра — 90 днів.",
-            "Scan the QR code, then verify the six digits below before granting access to all chats." => "Відскануйте QR-код і звірте шість цифр нижче, перш ніж надати доступ до всіх чатів.",
+            "Only approved browsers can connect. Requests expire in 5 minutes." => "Доступ мають лише схвалені браузери. Запит діє 5 хвилин.",
+
             "Draft changed on another device." => "Чернетку змінено на іншому пристрої.",
             "Keep mine" => "Залишити мою",
             "Use shared" => "Взяти спільну",
@@ -31,8 +47,8 @@ impl Translate for UiLanguage {
             "Browser access" => "Доступ через браузер",
             "Off" => "Вимкнено",
             "This device only (127.0.0.1)" => "Лише цей пристрій (127.0.0.1)",
-            "Local Network & Tailscale (LAN)" => "Локальна мережа й Tailscale (LAN)",
-            "HTTP is unencrypted on all interfaces. Use a trusted LAN or a private VPN and restrict access with your firewall." => "HTTP працює без шифрування на всіх інтерфейсах. Використовуйте довірену мережу або приватну VPN і обмежте доступ брандмауером.",
+
+
             "Port" => "Порт",
             "Apply" => "Застосувати",
             "Connect a device" => "Підключити пристрій",
@@ -41,7 +57,7 @@ impl Translate for UiLanguage {
             "Copy URL" => "Копіювати URL",
             "Hide QR" => "Сховати QR",
             "Show QR" => "Показати QR",
-            "The pairing link and QR code grant access to all chats. Keep them private." => "Посилання для входу й QR-код надають доступ до всіх чатів. Не передавайте їх іншим.",
+
             "Disconnect all devices and invalidate previous pairing links." => "Від’єднати всі пристрої та скасувати попередні посилання для входу.",
             "Rotate Token" => "Замінити токен",
             "Choose a mode and apply it to connect from a browser while Agent Mesh is open." => "Виберіть режим і застосуйте зміни. Доступ із браузера працюватиме, поки відкрито Agent Mesh.",

@@ -676,6 +676,7 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
     let mut settings = AppSettings {
         remote_control: RemoteControlSettings {
             mode: RemoteAccessMode::Lan { port: 8787 },
+            ..Default::default()
         },
         ui_language: UiLanguage::Ukrainian,
         theme_preset: ThemePreset::Nord,

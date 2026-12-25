@@ -2864,16 +2864,25 @@ async fn busy_draft_prevents_the_entire_batch_and_retry_clears_both_panes() -> A
 
 #[tokio::test]
 async fn remote_settings_and_private_qr_render_in_both_languages() -> AppResult<()> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use p256::pkcs8::EncodePublicKey;
     use remote::Input;
-    let (engine, _) = fixture().await?;
+    use remote_control::{DeviceAction, DeviceScope};
+    let (engine, selection) = fixture().await?;
     let (mut app, _) = App::boot(std::env::temp_dir());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(
+        Data::load(&engine, selection).await?,
+    ))));
     app.tab = Tab::Settings;
     app.settings.section = settings::Section::Remote;
     app.engine = Some(engine.clone());
     assert!(app.remote.handle.is_none());
     let server = Arc::new(
         remote_control::RemoteControlHandle::start(
-            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            RemoteControlSettings {
+                mode: RemoteAccessMode::LoopbackOnly { port: 0 },
+                ..Default::default()
+            },
             engine,
             Arc::new(storage::InMemorySecretStore::default()),
         )
@@ -2882,20 +2891,75 @@ async fn remote_settings_and_private_qr_render_in_both_languages() -> AppResult<
     let mode = RemoteAccessMode::LoopbackOnly {
         port: server.local_addr().port(),
     };
-    app.remote = remote::State::new(mode);
+    app.remote = remote::State::new(RemoteControlSettings {
+        mode,
+        ..Default::default()
+    });
+    assert!(server.cert_fingerprint().is_some());
     app.remote.handle = Some(server.clone());
+    let failure = || AppError::RemoteControl("Test browser could not pair".into());
+    let cert = reqwest::Certificate::from_der(server.certificate_der().ok_or_else(failure)?)
+        .map_err(|_| failure())?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .add_root_certificate(cert)
+        .build()
+        .map_err(|_| failure())?;
+    let link = server.issue_pairing_link(0).await?.0;
+    let (url, ticket) = link.split_once("#ticket=").ok_or_else(failure)?;
+    let public =
+        p256::PublicKey::from_affine(p256::AffinePoint::GENERATOR).map_err(|_| failure())?;
+    let pubkey = URL_SAFE_NO_PAD.encode(
+        public
+            .to_public_key_der()
+            .map_err(|_| failure())?
+            .as_bytes(),
+    );
+    let res = client
+        .post(format!("{url}api/v1/auth/pair"))
+        .header("User-Agent", "Android")
+        .json(&serde_json::json!({"ticket":ticket,"pubkey":pubkey}))
+        .send()
+        .await
+        .map_err(|_| failure())?;
+    assert_eq!(res.status(), 202);
+    let id = server.devices().first().ok_or_else(failure)?.id;
+    let ws = app
+        .feed
+        .data
+        .graph
+        .workspaces
+        .first()
+        .ok_or_else(failure)?
+        .id;
+    for op in [
+        DeviceAction::SetScope(DeviceScope::Projects(vec![ws])),
+        DeviceAction::Trust,
+    ] {
+        let task = app.update(Msg::Remote(Input::Device(id, op)));
+        let _ = app.update(result_of(task).await?);
+    }
+    assert!(server
+        .devices()
+        .iter()
+        .any(|d| d.code.is_none() && d.key_bound && d.scope == DeviceScope::Projects(vec![ws])));
     for (lang, shot) in [
         (UiLanguage::English, "remote-en"),
         (UiLanguage::Ukrainian, "remote-uk"),
     ] {
         app.settings.values.ui_language = lang;
         capture(&app, 1320, 900, shot)?;
+        capture(&app, 1120, 1320, &format!("{shot}-trusted"))?;
         let show = app.update(Msg::Remote(Input::ToggleQr));
         let _ = app.update(result_of(show).await?);
         assert!(app.remote.qr.is_some());
         // Exercise the full software compositor without writing a pairing image to disk.
-        capture(&app, 1060, 900, "")?;
-        let _ = app.update(Msg::Remote(Input::ToggleQr));
+        capture(&app, 1060, 1500, "")?;
+        let renew = app.update(Msg::Remote(Input::NewQr));
+        let _ = app.update(result_of(renew).await?);
+        assert!(app.remote.qr.is_some());
+        let hide = app.update(Msg::Remote(Input::ToggleQr));
+        let _ = app.update(result_of(hide).await?);
         assert!(app.remote.qr.is_none());
     }
     server.stop().await;

@@ -59,7 +59,9 @@ function setupAttachments() {
     open.title = item.name;
     if (item.thumb) {
       const img = make('img');
-      img.loading = 'lazy'; img.alt = ''; img.src = item.thumb;
+      img.loading = 'lazy'; img.alt = '';
+      if(item.file) img.src=item.thumb;
+      else signedImage(img,item,'thumbnail').catch(()=>img.remove());
       open.append(img);
     } else {
       const ext = item.name.includes('.') ? item.name.split('.').pop().toUpperCase().slice(0,5) : 'FILE';
@@ -122,7 +124,7 @@ function setupAttachments() {
   }
 
   async function get(item,kind) {
-    const res = await fetch(item.url + '/' + kind, {cache:'no-store',redirect:'error'});
+    const res = await protectedFetch(item.url + '/' + kind, {cache:'no-store',redirect:'error'});
     if (res.status === 401) logout();
     if (!res.ok) throw new Error(String(res.status));
     return res;
@@ -177,7 +179,8 @@ function setupAttachments() {
         };
         img.onerror = () => { if (item === viewing) stageBox.textContent = t('unavailable'); };
         stageBox.replaceChildren(img);
-        img.src = item.file ? item.thumb : item.url + '/preview';
+        if(item.file) img.src=item.thumb;
+        else await signedImage(img,item,'preview');
         return;
       }
       if (item.file && !item.url && /\.(pdf|docx)$/i.test(item.name)) {

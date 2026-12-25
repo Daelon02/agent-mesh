@@ -1,9 +1,9 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const fragment = new URLSearchParams(location.hash.slice(1));
-let pairing = fragment.get('token');
+let signer, pairing = fragment.get('ticket');
 history.replaceState(null, '', '/');
-fragment.delete('token');
+fragment.delete('ticket');
 
 let uk = navigator.language.startsWith('uk');
 const words = {
@@ -20,8 +20,9 @@ const words = {
   conflict:['Check that the chat is idle and the selected model accepts these files.','Перевірте, чи чат вільний і чи модель підтримує ці вкладення.'],
   zoomIn:['Zoom in','Збільшити'], zoomOut:['Zoom out','Зменшити'], reset:['Fit to screen','Вмістити на екран'],
   afterSend:['Preview available once the draft is saved.','Перегляд буде доступний після збереження чернетки.'],
-  intro:['Paste the pairing link or token from Remote Control on your desktop.','Вставте посилання для входу або токен із розділу «Віддалене керування» на комп’ютері.'],
-  token:['Access token','Токен доступу'], connect:['Connect','Підключити'], new:['+ New chat','+ Новий чат'],
+  intro:['Paste the one-time pairing link from Remote Control on your desktop.','Вставте одноразове посилання із розділу «Віддалене керування» на комп’ютері.'],
+  keys:['Device key unavailable. Use HTTPS and allow browser storage, then scan a new QR.','Ключ недоступний. Відкрийте HTTPS, дозвольте зберігання даних і відскануйте новий QR-код.'],
+  token:['One-time pairing link','Одноразове посилання'], connect:['Connect','Підключити'], new:['+ New chat','+ Новий чат'],
   inbox:['Inbox','Вхідні'], stop:['Stop','Зупинити'], agent:['Agent','Агент'], name:['Chat title','Назва чату'],
   cancel:['Cancel','Скасувати'], create:['Create','Створити'], open:['Open chat','Відкрити чат'],
   approve:['Approve','Погодити'], reject:['Reject','Відхилити'], forward:['Forward','Передати'],
@@ -29,7 +30,7 @@ const words = {
   online:['Connected','Підключено'], offline:['Reconnecting…','Повторне підключення…'],
   active:['Running','Виконується'], empty:['No active runs or approvals','Немає активних запусків чи погоджень'],
   problem:['Could not complete the request. Try again.','Не вдалося виконати запит. Спробуйте ще раз.'],
-  invalid:['Pairing failed. Check the token.','Не вдалося підключитися. Перевірте токен.'],
+  invalid:['Pairing failed. Scan a new QR.','Не вдалося підключитися. Відскануйте новий QR-код.'],
   slow:['Too many attempts. Wait one minute.','Забагато спроб. Зачекайте хвилину.'],
   default:['Default model','Типова модель'], noChat:['Select a chat or start a new one','Виберіть чат або створіть новий'],
   preparing:['Preparing','Підготовка'],connecting:['Connecting','Підключення'],checking_account:['Checking account','Перевірка акаунту'],
@@ -78,6 +79,7 @@ function problem(message = t('problem')) {
   $('error').hidden = !message;
 }
 function logout() {
+  signer = null;
   clearTimeout(retry); clearTimeout(refreshTimer); refreshTimer = null;
   if (socket) { socket.onclose = null; socket.close(); socket = null; }
   version++; page++; data = null; current = null;
@@ -92,7 +94,8 @@ async function api(route, body, method, instance) {
   const multipart = body instanceof FormData;
   const headers = body && !multipart ? {'Content-Type':'application/json'} : {};
   if (instance) headers['X-Mesh-Instance'] = instance;
-  const response = await fetch('/api/v1' + route, {
+  const request = ['/auth/pair','/auth/status'].includes(route) ? fetch : protectedFetch;
+  const response = await request('/api/v1' + route, {
     method: method || (body ? 'POST' : 'GET'),
     headers,
     body: multipart ? body : body ? JSON.stringify(body) : undefined, cache:'no-store', redirect:'error'
@@ -107,17 +110,22 @@ async function pair(token) {
   const submit = $('pair').querySelector('button');
   submit.disabled = true;
   try {
-    if (token.includes('#')) token = new URLSearchParams(token.split('#')[1]).get('token');
+    if (token.includes('#')) token = new URLSearchParams(token.split('#')[1]).get('ticket');
     if (!/^[\w-]{43}$/.test(token || '')) throw new Error('invalid');
-    await checkTrust(await api('/auth/pair', {token}));
+    await checkTrust(await enroll(token));
   } catch(e) {
     logout();
-    $('pairError').textContent = t(e.message === '429' ? 'slow' : 'invalid');
+    $('pairError').textContent = t(e.message === '429' ? 'slow' : e.message==='keys'?'keys':'invalid');
   } finally {
     submit.disabled = false;
   }
 }
 async function checkTrust(result) {
+  if (result.bound) {
+    const saved=await deviceKey();
+    if (!saved?.key || (result.code && saved.code!==result.code)) throw new Error('keys');
+    signer=saved.key;
+  } else if (location.protocol==='https:') throw new Error('keys');
   if (result.status === 'trusted') {
     $('verify').hidden = true;
     $('digits').textContent = '';
@@ -172,6 +180,7 @@ function tree() {
   nav.replaceChildren();
   $('inbox').classList.toggle('active', inbox);
   $('count').textContent = data.pending_approvals.length + data.runs.length;
+  $('new').hidden=!!data.approvals_only;
   $('new').disabled = !data.agents.length;
   const byAgent = new Map(), running = new Set(data.runs.map(r => r.chat_id));
   for (const c of data.chats) {
@@ -205,7 +214,7 @@ function approval(a) {
   for (const act of ['approve','reject']) {
     row.append(button(t(act), () => deliver('/approvals/' + act, a.source_message_id, a.edge_id), act === 'approve' ? 'primary' : ''));
   }
-  if (a.source_chat_id !== current) row.append(button(t('open'), () => select(a.source_chat_id)));
+  if (!data.approvals_only && a.source_chat_id !== current) row.append(button(t('open'), () => select(a.source_chat_id)));
   card.append(row);
   return card;
 }
@@ -364,6 +373,7 @@ async function sync(reload) {
   const snapshot = await api('/snapshot');
   if (seq !== version) return;
   data = snapshot;
+  if (data.approvals_only && !inbox) {select(null,true);return;}
   if (!inbox && !chat(current)) { select(data.chats[0]?.id); return; }
   await render(false, reload);
 }
@@ -395,8 +405,11 @@ function eventReceived(e) {
   }
   schedule(e.type === 'Resync' || (e.type === 'MessageCommitted' && e.chat_id === current));
 }
-function connect() {
-  const ws = new WebSocket(location.origin.replace(/^http/,'ws') + '/ws/v1');
+async function connect() {
+  const url=location.origin.replace(/^http/,'ws')+'/ws/v1';
+  const permit=signer ? await api('/auth/ws-ticket',{}) : null;
+  if (!data) return;
+  const ws=permit ? new WebSocket(url,'mesh.'+permit.ws_ticket) : new WebSocket(url);
   socket = ws;
   ws.onopen = () => {
     sharedDrafts.reconnect();
@@ -408,15 +421,20 @@ function connect() {
   ws.onclose = () => {
     $('app').classList.remove('online');
     $('status').textContent = t('offline');
-    retry = setTimeout(() => start().catch(() => { if (data) connect(); }), 1200);
+    retry = setTimeout(reconnectSocket,1200);
   };
+}
+async function reconnectSocket() {
+  try { await start(); } catch { if (data) retry=setTimeout(reconnectSocket,2000); }
 }
 async function start() {
   await sync(true);
   if (!data) return;
   $('login').hidden = true; $('app').hidden = false;
   scroller.scrollTop = scroller.scrollHeight;
-  connect();
+  await connect();
 }
 if (pairing) { pair(pairing); pairing = null; }
-else api('/auth/status').then(checkTrust).catch(() => logout());
+else api('/auth/status').then(checkTrust).catch(e => {
+  logout(); if(e.message==='keys') $('pairError').textContent=t('keys');
+});

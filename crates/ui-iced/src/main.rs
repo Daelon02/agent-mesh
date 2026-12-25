@@ -256,7 +256,7 @@ impl App {
             diagnostics: Arc::default(),
             log_lines: Arc::default(),
             settings: settings::State::new(AppSettings::default()),
-            remote: remote::State::new(RemoteAccessMode::Disabled),
+            remote: remote::State::new(RemoteControlSettings::default()),
         };
         let task = app.init();
         (app, task)
@@ -476,9 +476,9 @@ impl App {
             | Msg::Attach(attachments::Input::Remove(id, _)) => Some(*id),
             _ => None,
         };
-        let task = self.dispatch(msg);
-        if !self.remote_visible() {
-            self.remote.qr = None;
+        let mut task = self.dispatch(msg);
+        if !self.remote_visible() && self.remote.qr.is_some() {
+            task = Task::batch([task, self.remote_update(remote::Input::ToggleQr)]);
         }
         if let Some(id) = edited {
             if self.nav.checked_drafts.contains(&id) && self.draft_preview(id).is_none() {
@@ -512,7 +512,7 @@ impl App {
             Msg::Ready(Ok((e, settings))) => {
                 self.graph.set_default(settings.default_edge_mode);
                 let mode = settings.remote_control.mode;
-                self.remote = remote::State::new(mode);
+                self.remote = remote::State::new(settings.remote_control);
                 self.settings = settings::State::new(settings);
                 self.engine = Some(e);
                 if mode != RemoteAccessMode::Disabled {

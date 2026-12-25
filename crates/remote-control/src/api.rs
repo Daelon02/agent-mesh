@@ -1,4 +1,5 @@
-use super::Server;
+use super::{scope::denied, DeviceScope, Server};
+use axum::Extension;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -8,6 +9,7 @@ use core_domain::*;
 use orchestrator::{GraphScope, PendingApproval};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub(super) type Host = State<Arc<Server>>;
@@ -34,16 +36,54 @@ pub(super) fn approval(p: &PendingApproval) -> Value {
 pub(super) fn run_state(state: &RunState) -> Value {
     match state {
         RunState::Failed { .. } => json!("Failed"),
+        RunState::PendingApproval { .. } => json!("PendingApproval"),
         _ => json!(state),
     }
 }
 
-pub(super) async fn snapshot(State(server): Host) -> Reply {
+pub(super) async fn snapshot(
+    State(server): Host,
+    Extension(scope): Extension<DeviceScope>,
+) -> Reply {
     let e = &server.engine;
-    let graph = e
+    let mut graph = e
         .graph_snapshot(GraphScope::AllProjects)
         .await
         .map_err(status)?;
+    if scope == DeviceScope::ApprovalsOnly {
+        let agents = graph
+            .nodes
+            .iter()
+            .map(|n| json!({"id":n.agent.id,"name":n.agent.name}))
+            .collect::<Vec<_>>();
+        let pending = graph
+            .pending_approvals
+            .iter()
+            .map(approval)
+            .collect::<Vec<_>>();
+        return Ok(Json(
+            json!({"approvals_only":true,"agents":agents,"pending_approvals":pending,"runs":[],"workspaces":[],"chats":[],"edges":[]}),
+        ));
+    }
+    if let DeviceScope::Projects(ids) = &scope {
+        let granted = ids.iter().copied().collect::<HashSet<_>>();
+        graph.workspaces.retain(|ws| granted.contains(&ws.id));
+        graph
+            .nodes
+            .retain(|n| granted.contains(&n.agent.workspace_id));
+    }
+    let allowed = graph
+        .nodes
+        .iter()
+        .map(|n| n.agent.id)
+        .collect::<HashSet<_>>();
+    graph.edges.retain(|edge| {
+        allowed.contains(&edge.source_agent_id) && allowed.contains(&edge.target_agent_id)
+    });
+    let edge_ids = graph.edges.iter().map(|e| e.id).collect::<HashSet<_>>();
+    graph
+        .pending_approvals
+        .retain(|p| edge_ids.contains(&p.edge_id));
     // Explicit allowlist: no account keys, local paths, instructions or thread credentials.
     let mut agents = Vec::new();
     for node in graph.nodes {
@@ -55,12 +95,15 @@ pub(super) async fn snapshot(State(server): Host) -> Reply {
             "state": run_state(&node.state), "models": models
         }));
     }
+    let mut chat_ids = HashSet::new();
     let chats = e
         .chat_directory()
         .await
         .map_err(status)?
         .into_iter()
+        .filter(|(c, _)| allowed.contains(&c.agent_id))
         .map(|(c, p)| {
+            chat_ids.insert(c.id);
             json!({
                 "id": c.id, "agent_id": c.agent_id, "title": c.title,
                 "created_at": c.created_at, "model": p.model, "pinned": p.pinned
@@ -70,9 +113,10 @@ pub(super) async fn snapshot(State(server): Host) -> Reply {
     let runs = graph
         .runs
         .iter()
+        .filter(|r|chat_ids.contains(&r.chat_id))
         .map(|r| {
             json!({
-                "run_id": r.run_id, "chat_id": r.chat_id, "incoming": r.incoming, "queued": r.queued
+                "run_id": r.run_id, "chat_id": r.chat_id, "incoming": r.incoming.filter(|e|edge_ids.contains(e)), "queued": r.queued.iter().filter(|e|edge_ids.contains(e)).collect::<Vec<_>>()
             })
         })
         .collect::<Vec<_>>();
@@ -104,8 +148,15 @@ pub(super) async fn snapshot(State(server): Host) -> Reply {
     })))
 }
 
-pub(super) fn message(m: &ChatMessage) -> Value {
+pub(super) fn message(m: &ChatMessage, scope: &DeviceScope) -> Value {
     let mut value = json!(m);
+    if matches!(scope, DeviceScope::Projects(_)) {
+        // Lineage can reference a hidden workspace, even when the edge was deleted.
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("origin");
+        }
+        return value;
+    }
     if let MessageOrigin::Forwarded {
         source_message_id,
         source_edge_id,
@@ -116,7 +167,11 @@ pub(super) fn message(m: &ChatMessage) -> Value {
     }
     value
 }
-pub(super) async fn messages(State(s): Host, Path(id): Path<ChatId>) -> Reply {
+pub(super) async fn messages(
+    State(s): Host,
+    Extension(scope): Extension<DeviceScope>,
+    Path(id): Path<ChatId>,
+) -> Reply {
     let history = s.engine.list_messages(id).await.map_err(status)?;
     let mut files = std::collections::HashMap::<MessageId, Vec<Value>>::new();
     for f in s.engine.attachment_index(id).await.map_err(status)? {
@@ -127,7 +182,7 @@ pub(super) async fn messages(State(s): Host, Path(id): Path<ChatId>) -> Reply {
     let items = history
         .iter()
         .map(|m| {
-            let mut item = message(m);
+            let mut item = message(m, &scope);
             item["attachments"] = Value::Array(files.remove(&m.id).unwrap_or_default());
             item
         })
@@ -140,7 +195,14 @@ pub(super) struct NewChat {
     agent_id: AgentId,
     title: Option<String>,
 }
-pub(super) async fn create(State(s): Host, Json(input): Json<NewChat>) -> Reply {
+pub(super) async fn create(
+    State(s): Host,
+    Extension(scope): Extension<DeviceScope>,
+    Json(input): Json<NewChat>,
+) -> Reply {
+    if scope != DeviceScope::FullAccess && !scope.agent(&s, input.agent_id).await {
+        return Err(denied());
+    }
     let c = s
         .engine
         .create_chat(input.agent_id, input.title.as_deref().unwrap_or("New chat"))
@@ -206,22 +268,59 @@ pub(super) struct Delivery {
     edge_id: EdgeId,
     target_chat_id: Option<ChatId>,
 }
-pub(super) async fn approve(State(s): Host, Json(d): Json<Delivery>) -> Reply {
+impl Delivery {
+    async fn check(&self, s: &Server, scope: &DeviceScope) -> Result<(), StatusCode> {
+        match scope {
+            DeviceScope::FullAccess => Ok(()),
+            DeviceScope::ApprovalsOnly if self.target_chat_id.is_none() => Ok(()),
+            DeviceScope::Projects(_)
+                if scope.edge(s, self.edge_id).await
+                    && scope.message(s, self.source_message_id).await
+                    && match self.target_chat_id {
+                        Some(id) => scope.chat(s, id).await,
+                        None => true,
+                    } =>
+            {
+                Ok(())
+            }
+            _ => Err(denied()),
+        }
+    }
+}
+pub(super) async fn approve(
+    State(s): Host,
+    Extension(scope): Extension<DeviceScope>,
+    Json(d): Json<Delivery>,
+) -> Reply {
+    d.check(&s, &scope).await?;
     let run = s
         .engine
         .approve_forwarding(d.source_message_id, d.edge_id, d.target_chat_id)
         .await
         .map_err(status)?;
+    if scope == DeviceScope::ApprovalsOnly {
+        return Ok(Json(json!({})));
+    }
     Ok(Json(json!({"run_id":run})))
 }
-pub(super) async fn reject(State(s): Host, Json(d): Json<Delivery>) -> Reply {
+pub(super) async fn reject(
+    State(s): Host,
+    Extension(scope): Extension<DeviceScope>,
+    Json(d): Json<Delivery>,
+) -> Reply {
+    d.check(&s, &scope).await?;
     s.engine
         .reject_forwarding(d.source_message_id, d.edge_id)
         .await
         .map_err(status)?;
     Ok(Json(json!({})))
 }
-pub(super) async fn forward(State(s): Host, Json(d): Json<Delivery>) -> Reply {
+pub(super) async fn forward(
+    State(s): Host,
+    Extension(scope): Extension<DeviceScope>,
+    Json(d): Json<Delivery>,
+) -> Reply {
+    d.check(&s, &scope).await?;
     let run = s
         .engine
         .forward_message(d.source_message_id, d.edge_id, d.target_chat_id)

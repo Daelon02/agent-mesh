@@ -23,6 +23,12 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+rcgen = { version = "0.14.12", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }
+rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["std", "zeroize"] }
+tokio-rustls = { version = "0.26", default-features = false }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
 attachment-codec = { path = "crates/attachment-codec" }
 percent-encoding = "2"
 remote-control = { path = "crates/remote-control" }

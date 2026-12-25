@@ -5,7 +5,7 @@ use crate::{
 use core_domain::{
     would_create_cycle, AgentConfig, AgentEdge, AgentId, AppError, AppResult, AuthChannel,
     AuthMode, ChatChange, ChatGroup, ChatId, ChatMessage, ChatPreferences, ChatThread, EdgeId,
-    EdgeMode, ModelDescriptor, ProviderKind, RunState, Workspace, WorkspaceId,
+    EdgeMode, MessageId, ModelDescriptor, ProviderKind, RunState, Workspace, WorkspaceId,
 };
 use providers::ProviderHealth;
 use std::collections::HashSet;
@@ -384,6 +384,9 @@ impl MeshOrchestrator {
         self.update_draft(id.into(), text, files).await.map(|_| ())
     }
 
+    pub async fn get_message(&self, id: MessageId) -> AppResult<ChatMessage> {
+        self.repo.get_message(id).await
+    }
     pub async fn list_messages(&self, id: ChatId) -> AppResult<Vec<ChatMessage>> {
         self.repo.list_messages(id).await
     }
