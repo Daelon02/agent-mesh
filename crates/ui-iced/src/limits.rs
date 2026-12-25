@@ -9,7 +9,7 @@ const REOPEN_TTL: Duration = Duration::from_secs(60);
 pub use providers::usage::Source;
 
 fn agent_source(a: &AgentConfig) -> Option<Source> {
-    if a.node_target != NodeTarget::Local {
+    if a.node_target != NodeTarget::Local || a.auth_mode.channel() == AuthChannel::ApiKey {
         return None;
     }
     match (a.provider_kind, &a.auth_mode) {

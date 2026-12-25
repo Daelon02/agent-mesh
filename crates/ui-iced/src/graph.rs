@@ -1,5 +1,5 @@
 use super::*;
-use crate::view::{provider, short, status, ACCENT, AMBER, LINE, MUTED, PANEL, TEXT};
+use crate::view::{agent_provider, short, status, ACCENT, AMBER, LINE, MUTED, PANEL, TEXT};
 use iced::{
     mouse,
     widget::canvas::{self, event, Frame, Geometry, Path, Stroke, Text},
@@ -651,10 +651,20 @@ impl canvas::Program<Msg> for Board<'_> {
                 17.,
                 TEXT,
             );
+            let vendor = agent_provider(a);
+            if a.auth_mode.channel() == AuthChannel::ApiKey {
+                let tint = crate::view::MANUAL;
+                let pos = p + Vector::new(W - 51., 33.);
+                f.fill(
+                    &Path::rounded_rectangle(pos, Size::new(37., 19.), 5.into()),
+                    Color { a: 0.14, ..tint },
+                );
+                write(&mut f, pos + Vector::new(8., 2.), "API", 12., tint);
+            }
             write(
                 &mut f,
                 p + Vector::new(14., 36.),
-                provider(a.provider_kind),
+                vendor.strip_suffix(" · API").unwrap_or(vendor),
                 13.,
                 ACCENT,
             );

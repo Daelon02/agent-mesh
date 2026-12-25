@@ -143,6 +143,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "api-services"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "core-domain",
+ "providers",
+ "reqwest",
+ "serde_json",
+ "storage",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3802,6 +3818,7 @@ dependencies = [
 name = "orchestrator"
 version = "0.1.0"
 dependencies = [
+ "api-services",
  "async-trait",
  "axum",
  "core-domain",
@@ -3813,6 +3830,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -6388,6 +6406,7 @@ dependencies = [
  "two-face",
  "unicode-segmentation",
  "uuid",
+ "zeroize",
  "zip",
 ]
 

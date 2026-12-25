@@ -6,11 +6,21 @@ use providers::{
     ClaudeDesktopProvider, ClaudeTransport,
 };
 
+#[async_trait::async_trait]
 pub trait ProviderFactory: Send + Sync {
     fn secret_store(&self) -> Arc<dyn storage::SecretStore> {
         Arc::new(storage::InMemorySecretStore::default())
     }
     fn resolve(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>>;
+
+    /// API profiles never fall back to a subscription or desktop transport.
+    async fn resolve_api(
+        &self,
+        service: &core_domain::ApiServiceConfig,
+        secrets: Arc<dyn storage::SecretStore>,
+    ) -> AppResult<Arc<dyn AgentProvider>> {
+        api_services::connect(service, secrets).await
+    }
 }
 
 pub struct ProviderRegistry {
@@ -58,6 +68,9 @@ impl ProviderFactory for ProviderRegistry {
             ));
         }
         match (agent.provider_kind, &agent.auth_mode) {
+            (_, AuthMode::ApiKey { .. }) => {
+                Err(AppError::Validation("Select an API service".into()))
+            }
             (
                 kind @ (ProviderKind::Gemini | ProviderKind::ClaudeDesktop),
                 AuthMode::Subscription { .. },

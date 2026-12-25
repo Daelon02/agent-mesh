@@ -15,6 +15,50 @@ impl Translate for UiLanguage {
             return english;
         }
         match english {
+            "Invalid model pagination" => "Некоректна нумерація сторінок моделей",
+            "Invalid model catalog" => "Некоректний каталог моделей",
+            "Missing model cursor" => "Немає вказівника сторінки моделей",
+            "Cannot read JSON response" => "Неможливо прочитати відповідь JSON",
+            "JSON response too large" => "Завелика відповідь JSON",
+            "Invalid JSON response" => "Некоректна відповідь JSON",
+            "SSE stream too large" => "Потік SSE завеликий",
+            "API service" => "API-сервіс",
+            "API Services" => "API-сервіси",
+            "API Key" => "Ключ API",
+            "Profiles" => "Профілі",
+            "+ New profile" => "+ Новий профіль",
+            "New profile" => "Новий профіль",
+            "Edit profile" => "Редагування профілю",
+            "Profile name" => "Назва профілю",
+            "Base URL" => "Базова адреса",
+            "Optional · official endpoint by default" => "Необов’язково · типово офіційна адреса",
+            "Changing the vendor or URL removes the saved key and models." => "Після зміни провайдера або адреси збережений ключ і список моделей буде видалено.",
+            "Only use a trusted endpoint. It receives your key and chat content." => "Вказуйте лише довірену адресу. На неї надсилатимуться ключ і вміст чату.",
+            "Leave blank to keep the current key" => "Залиште порожнім, щоб зберегти поточний ключ",
+            "Working…" => "Обробка…",
+            "Remove the profile and its key?" => "Видалити профіль і його ключ?",
+            "Test & Fetch Models" => "Перевірити й завантажити моделі",
+            "Save a key to test the connection." => "Для перевірки збережіть ключ.",
+            "API usage is billed separately from subscriptions." => "Використання API оплачується окремо від підписки.",
+            "Available models" => "Доступні моделі",
+            "Select an API service" => "Виберіть API-сервіс",
+            "No configured profiles" => "Немає налаштованих профілів",
+            "Fetch models in API Services or refresh them in chat." => "Завантажте моделі в розділі «API-сервіси» або оновіть їх у чаті.",
+            "Subscription / Desktop" => "Підписка / застосунок",
+            "Invalid API key" => "Некоректний ключ API",
+            "Invalid API service name" => "Некоректна назва API-сервісу",
+            "Invalid API service name or URL" => "Некоректна назва або адреса API-сервісу",
+            "Invalid API base URL" => "Некоректна базова адреса API",
+            "Cannot access API key" => "Немає доступу до ключа API",
+            "Cannot read API key" => "Не вдалося прочитати ключ API",
+            "API profile changed. Try again." => "Профіль API змінився. Спробуйте ще раз.",
+            "API service does not match agent" => "API-сервіс не відповідає агенту",
+            "Choose an API model before sending" => "Перед надсиланням виберіть модель API",
+            "Check the API key and permissions in API Services" => "Перевірте ключ API та права доступу в розділі «API-сервіси»",
+            "API request failed" => "Не вдалося виконати запит до API",
+            "API rate limit or quota exceeded" => "Вичерпано квоту API або перевищено частоту запитів",
+            "Invalid model metadata" => "Некоректні дані моделі",
+            "Invalid cursor" => "Некоректний вказівник сторінки",
             "Changing the transport clears saved credentials and agent access."=>"Зміна транспорту видалить збережені дані доступу й прив’язки агентів.",
             "Local"=>"Локально",
             "Plugins & MCP" => "Плагіни та MCP",
@@ -525,6 +569,9 @@ impl Translate for UiLanguage {
                     let reason = reason
                         .strip_prefix("OAuth configuration: ")
                         .unwrap_or(reason);
+                    if let Some(code) = reason.strip_prefix("API returned HTTP ") {
+                        return Cow::Owned(format!("{label} · API повернув HTTP {code}"));
+                    }
                     if let Some(code) = reason.strip_prefix("desktop bridge returned HTTP ") {
                         return Cow::Owned(format!(
                             "{label} · Локальний міст повернув HTTP {code}"

@@ -265,7 +265,13 @@ impl App {
                     _ => status(lang, &n.state),
                 })
         };
-        let model_label = format!("{} · {}", provider(agent.provider_kind), model);
+        let api = agent.auth_mode.channel() == AuthChannel::ApiKey;
+        let vendor = agent_provider(agent);
+        let model_label = format!(
+            "{} · {}",
+            vendor.strip_suffix(" · API").unwrap_or(vendor),
+            model
+        );
         let pill = row![
             container(Space::new(6, 6)).style(move |_| surface(color, 3.)),
             model::caption(
@@ -283,7 +289,11 @@ impl App {
                 .into(),
             format!("{model_label} · {state}"),
         );
-        let mut bar = row![label, pill].align_y(Center).spacing(5);
+        let mut bar = row![label].align_y(Center).spacing(5);
+        if api {
+            bar = bar.push(badge("API", MANUAL))
+        }
+        bar = bar.push(pill);
         if let Some(c) = chat {
             let pin = d.prefs.get(&c).is_some_and(|p| p.pinned);
             bar = bar.push(rail::tip(

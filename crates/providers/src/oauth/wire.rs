@@ -1,25 +1,27 @@
-use super::{
-    failure, AppError, AppResult, ChatRequest, ProviderConfig, Response, StreamOutput, WireProtocol,
-};
+use super::{failure, AppError, AppResult, ChatRequest, Response, StreamOutput, WireProtocol};
 use serde_json::{json, Value};
 use url::Url;
 use WireProtocol::*;
 
-pub(super) fn payload(cfg: &ProviderConfig, request: &ChatRequest) -> AppResult<(Url, Value)> {
+pub(super) fn payload(
+    protocol: WireProtocol,
+    request: &ChatRequest,
+    api: impl Fn(&str) -> AppResult<Url>,
+) -> AppResult<(Url, Value)> {
     let model = &request
         .model
         .as_ref()
         .ok_or_else(|| AppError::Validation("Refresh models and select one first".into()))?
         .0;
     let turn = |role: &str, content: &str| {
-        if cfg.protocol == GeminiGenerateContent {
+        if protocol == GeminiGenerateContent {
             json!({"role":if role=="assistant"{"model"}else{role},"parts":[{"text":content}]})
         } else {
             json!({"role":role,"content":content})
         }
     };
     let mut turns = Vec::new();
-    if cfg.protocol == OpenAiChatCompletions {
+    if protocol == OpenAiChatCompletions {
         if let Some(system) = &request.system_prompt {
             turns.push(turn("system", system));
         }
@@ -34,17 +36,17 @@ pub(super) fn payload(cfg: &ProviderConfig, request: &ChatRequest) -> AppResult<
     }
     if request.images.is_empty() {
         turns.push(turn("user", &request.prompt));
-    } else if cfg.protocol == AnthropicMessages {
+    } else if protocol == AnthropicMessages {
         turns.push(json!({"role":"user","content":request.anthropic_content(&request.prompt)}));
     } else {
-        let mut parts = vec![match cfg.protocol {
+        let mut parts = vec![match protocol {
             GeminiGenerateContent => json!({"text":request.prompt}),
             OpenAiResponses => json!({"type":"input_text","text":request.prompt}),
             _ => json!({"type":"text","text":request.prompt}),
         }];
         for image in &request.images {
             let url = || format!("data:{};base64,{}", image.media_type, image.data);
-            parts.push(match cfg.protocol {
+            parts.push(match protocol {
                 GeminiGenerateContent => {
                     json!({"inlineData":{"mimeType":image.media_type,"data":image.data}})
                 }
@@ -52,19 +54,19 @@ pub(super) fn payload(cfg: &ProviderConfig, request: &ChatRequest) -> AppResult<
                 _ => json!({"type":"image_url","image_url":{"url":url()}}),
             });
         }
-        turns.push(if cfg.protocol == GeminiGenerateContent {
+        turns.push(if protocol == GeminiGenerateContent {
             json!({"role":"user","parts":parts})
         } else {
             json!({"role":"user","content":parts})
         });
     }
-    let (url, mut body) = match cfg.protocol {
+    let (url, mut body) = match protocol {
         OpenAiResponses => (
-            cfg.api("responses")?,
+            api("responses")?,
             json!({"model":model,"input":turns,"stream":true,"store":false}),
         ),
         OpenAiChatCompletions => (
-            cfg.api("chat/completions")?,
+            api("chat/completions")?,
             json!({"model":model,"messages":turns,"stream":true}),
         ),
         GeminiGenerateContent => {
@@ -76,17 +78,17 @@ pub(super) fn payload(cfg: &ProviderConfig, request: &ChatRequest) -> AppResult<
             {
                 return Err(failure("Invalid Gemini model name"));
             }
-            let mut url = cfg.api(&format!("models/{id}:streamGenerateContent"))?;
+            let mut url = api(&format!("models/{id}:streamGenerateContent"))?;
             url.query_pairs_mut().append_pair("alt", "sse");
             (url, json!({"contents":turns}))
         }
         AnthropicMessages => (
-            cfg.api("messages")?,
+            api("messages")?,
             json!({"model":model,"messages":turns,"stream":true,"max_tokens":4096}),
         ),
     };
     if let Some(system) = &request.system_prompt {
-        match cfg.protocol {
+        match protocol {
             GeminiGenerateContent => body["systemInstruction"] = json!({"parts":[{"text":system}]}),
             AnthropicMessages => body["system"] = json!(system),
             OpenAiResponses => body["instructions"] = json!(system),
@@ -241,11 +243,15 @@ pub(super) async fn read(
     let mut out = StreamOutput::start(req);
     let mut line = Vec::new();
     let mut event = Event::default();
+    let mut remaining = 64 * 1024 * 1024usize;
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| failure("SSE read failed"))?
     {
+        remaining = remaining
+            .checked_sub(chunk.len())
+            .ok_or_else(|| failure("SSE stream too large"))?;
         for piece in chunk.split_inclusive(|b| *b == b'\n') {
             if line.len() + piece.len() > MAX_EVENT {
                 return Err(failure("SSE line too large"));

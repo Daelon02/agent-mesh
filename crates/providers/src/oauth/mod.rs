@@ -105,30 +105,7 @@ impl OAuthProvider {
     async fn stream(&self, req: ChatRequest) -> AppResult<StreamOutput> {
         req.validate()?;
         let cfg = self.flow.config().await?;
-        let (url, mut body) = wire::payload(&cfg, &req)?;
-        tools::declare(cfg.protocol, &req, &mut body);
-        for round in 0..=crate::MAX_TOOL_ROUNDS {
-            let response = self
-                .send(&cfg, || {
-                    self.flow
-                        .client
-                        .post(url.clone())
-                        .header("accept", "text/event-stream")
-                        .json(&body)
-                })
-                .await?;
-            let mut calls = tools::Calls::default();
-            let output = wire::read(cfg.protocol, &req, response, &mut calls).await?;
-            if !calls.pending(cfg.protocol) {
-                return output.finish(&req).await;
-            }
-            let host = req
-                .tools
-                .as_deref()
-                .ok_or_else(|| failure("Unexpected tool request"))?;
-            calls.append(cfg.protocol, host, &mut body, round).await?;
-        }
-        Err(failure("MCP tool round limit reached"))
+        OAuthSession(self, &cfg).generate(cfg.protocol, &req).await
     }
 }
 
@@ -159,6 +136,58 @@ impl AgentProvider for OAuthProvider {
     async fn list_models(&self) -> AppResult<Vec<ModelDescriptor>> {
         let cfg = self.flow.config().await?;
         let base = cfg.api(&cfg.models_path)?;
+        OAuthSession(self, &cfg)
+            .models(base, self.provider_kind(), self.auth_channel())
+            .await
+    }
+    async fn stream_reply(
+        &self,
+        req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> AppResult<StreamOutput> {
+        cancellable(&cancel, self.stream(req)).await
+    }
+}
+use reqwest::Url;
+struct OAuthSession<'a>(&'a OAuthProvider, &'a ProviderConfig);
+
+#[async_trait::async_trait]
+impl WireTransport for OAuthSession<'_> {
+    fn endpoint(&self, path: &str) -> AppResult<Url> {
+        self.1.api(path)
+    }
+    async fn send_api(&self, url: Url, body: Option<&Value>) -> AppResult<Response> {
+        let client = &self.0.flow.client;
+        self.0
+            .send(self.1, || match body {
+                None => client.get(url.clone()),
+                Some(data) => client
+                    .post(url.clone())
+                    .header("accept", "text/event-stream")
+                    .json(data),
+            })
+            .await
+    }
+}
+
+/// Shared protocol framing only. Each transport owns its authentication,
+/// destination, retry policy and credential lifetime.
+#[async_trait::async_trait]
+pub trait WireTransport: Send + Sync {
+    fn endpoint(&self, path: &str) -> AppResult<Url>;
+    fn check_reply(&self, _text: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn safe_metadata(&self, value: &str) -> bool {
+        !value.contains(char::is_control)
+    }
+    async fn send_api(&self, url: Url, body: Option<&Value>) -> AppResult<Response>;
+    async fn models(
+        &self,
+        base: Url,
+        kind: ProviderKind,
+        channel: AuthChannel,
+    ) -> AppResult<Vec<ModelDescriptor>> {
         let mut models = vec![];
         let mut seen = HashSet::new();
         let mut url = base.clone();
@@ -167,11 +196,7 @@ impl AgentProvider for OAuthProvider {
             if pages.len() >= 100 || !pages.insert(url.clone()) {
                 return Err(failure("Invalid model pagination"));
             }
-            let page = json_body(
-                self.send(&cfg, || self.flow.client.get(url.clone()))
-                    .await?,
-            )
-            .await?;
+            let page = json_body(self.send_api(url.clone(), None).await?).await?;
             let items = page["data"]
                 .as_array()
                 .or_else(|| page["models"].as_array())
@@ -199,9 +224,17 @@ impl AgentProvider for OAuthProvider {
                     .as_str()
                     .or_else(|| item["displayName"].as_str())
                     .unwrap_or(id);
+                if id.len() > 512
+                    || display.len() > 1024
+                    || models.len() >= 10000
+                    || !self.safe_metadata(id)
+                    || !self.safe_metadata(display)
+                {
+                    return Err(failure("Invalid model metadata"));
+                }
                 models.push(ModelDescriptor {
-                    provider_kind: self.provider_kind(),
-                    auth_channel: AuthChannel::OAuth,
+                    provider_kind: kind,
+                    auth_channel: channel,
                     model_id: ModelId(id.into()),
                     display_name: display.into(),
                     tier_hint: None,
@@ -209,11 +242,17 @@ impl AgentProvider for OAuthProvider {
             }
             url = base.clone();
             if let Some(next) = page["nextPageToken"].as_str().filter(|v| !v.is_empty()) {
+                if next.len() > 4096 || !self.safe_metadata(next) {
+                    return Err(failure("Invalid cursor"));
+                }
                 url.query_pairs_mut().append_pair("pageToken", next);
             } else if page["has_more"] == true {
                 let id = page["last_id"]
                     .as_str()
                     .ok_or_else(|| failure("Missing model cursor"))?;
+                if id.len() > 512 || !self.safe_metadata(id) {
+                    return Err(failure("Invalid cursor"));
+                }
                 url.query_pairs_mut().append_pair("after_id", id);
             } else {
                 break;
@@ -221,11 +260,25 @@ impl AgentProvider for OAuthProvider {
         }
         Ok(models)
     }
-    async fn stream_reply(
-        &self,
-        req: ChatRequest,
-        cancel: CancellationToken,
-    ) -> AppResult<StreamOutput> {
-        cancellable(&cancel, self.stream(req)).await
+
+    async fn generate(&self, protocol: WireProtocol, req: &ChatRequest) -> AppResult<StreamOutput> {
+        req.validate()?;
+        let (url, mut body) = wire::payload(protocol, req, |path| self.endpoint(path))?;
+        tools::declare(protocol, req, &mut body);
+        for round in 0..=crate::MAX_TOOL_ROUNDS {
+            let response = self.send_api(url.clone(), Some(&body)).await?;
+            let mut calls = tools::Calls::default();
+            let output = wire::read(protocol, req, response, &mut calls).await?;
+            self.check_reply(&output.full_text)?;
+            if !calls.pending(protocol) {
+                return output.finish(req).await;
+            }
+            let host = req
+                .tools
+                .as_deref()
+                .ok_or_else(|| failure("Unexpected tool request"))?;
+            calls.append(protocol, host, &mut body, round).await?;
+        }
+        Err(failure("MCP tool round limit reached"))
     }
 }

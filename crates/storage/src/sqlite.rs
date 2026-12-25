@@ -1,3 +1,4 @@
+pub(crate) mod api;
 mod drafts;
 pub(crate) mod plugins;
 
@@ -65,6 +66,14 @@ fn validate_node(node: &RemoteNodeConfig) -> AppResult<()> {
 }
 
 fn validate_agent(value: &AgentConfig) -> AppResult<()> {
+    if let AuthMode::ApiKey { secret_key_name } = &value.auth_mode {
+        if core_domain::looks_secret(secret_key_name)
+            || secret_key_name.starts_with("sk-")
+            || secret_key_name.contains(char::is_control)
+        {
+            return Err(AppError::Validation("Invalid API key reference".into()));
+        }
+    }
     if let AuthMode::LocalDesktop {
         endpoint: Some(raw),
         ..
@@ -1262,14 +1271,15 @@ impl MeshRepository for SqliteRepository {
 fn account(agent: &AgentConfig) -> Option<&str> {
     match &agent.auth_mode {
         AuthMode::OAuth { account_key, .. } => Some(account_key),
+        AuthMode::ApiKey { secret_key_name } => Some(secret_key_name),
         _ => None,
     }
 }
 // Namespaced channel tags preserve the original (provider, channel, node) key
-// while isolating models for different OAuth grants. No credentials here.
+// while isolating models for different OAuth grants and API services. No credentials here.
 fn catalog_tag(channel: AuthChannel, account: Option<&str>) -> AppResult<String> {
     match account {
-        Some(key) => Ok(format!("OAuth:{key}")),
+        Some(key) => Ok(format!("{}:{key}", tag(channel)?)),
         None => tag(channel),
     }
 }

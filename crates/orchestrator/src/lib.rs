@@ -1,6 +1,8 @@
 //! Shared Tokio orchestration. Cloning the handle shares chat admission,
 //! run cancellation, pending approvals and the broadcast channel.
 
+mod api;
+pub use api::ApiServiceStatus;
 mod catalog;
 mod drafts;
 pub use drafts::{DraftKey, DraftVersion};
@@ -36,6 +38,8 @@ pub struct MeshOrchestrator {
     repo: Arc<dyn MeshRepository>,
     factory: Arc<dyn ProviderFactory>,
     mcp: Arc<McpManager>,
+    secrets: Arc<dyn storage::SecretStore>,
+    api_versions: Arc<Mutex<HashMap<core_domain::ApiServiceId, u64>>>,
     events: broadcast::Sender<OrchestratorEvent>,
     drafts: Arc<Mutex<HashMap<ChatId, DraftVersion>>>,
     state: Arc<Mutex<State>>,
@@ -78,9 +82,12 @@ fn validate_text(text: &str) -> AppResult<()> {
 impl MeshOrchestrator {
     pub fn new(repo: Arc<dyn MeshRepository>, factory: Arc<dyn ProviderFactory>) -> Self {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
+        let secrets = factory.secret_store();
         Self {
+            secrets: secrets.clone(),
+            api_versions: Arc::default(),
             repo,
-            mcp: Arc::new(McpManager::new(factory.secret_store(), events.clone())),
+            mcp: Arc::new(McpManager::new(secrets, events.clone())),
             factory,
             events,
             drafts: Arc::default(),
@@ -98,8 +105,13 @@ impl MeshOrchestrator {
         let _ = self.events.send(event);
     }
 
-    fn provider(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>> {
-        let provider = self.factory.resolve(agent)?;
+    async fn provider(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>> {
+        let provider = if let core_domain::AuthMode::ApiKey { secret_key_name } = &agent.auth_mode {
+            let id = core_domain::ApiServiceId::from_key(secret_key_name)?;
+            self.api_provider(id, Some(agent)).await?.0
+        } else {
+            self.factory.resolve(agent)?
+        };
         if provider.provider_kind() != agent.provider_kind
             || provider.auth_channel() != agent.auth_mode.channel()
         {

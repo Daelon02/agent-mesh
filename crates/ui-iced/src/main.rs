@@ -2,6 +2,7 @@
 #[macro_use]
 mod i18n;
 mod actions;
+mod api;
 mod artifact;
 mod attachments;
 mod composer;
@@ -66,6 +67,7 @@ enum Tab {
 }
 #[derive(Clone)]
 enum Msg {
+    Api(api::Input),
     Plugin(plugins::Input),
     CloseRequested(iced::window::Id),
     SaveDrafts,
@@ -180,6 +182,7 @@ struct App {
     mission: mission::Mission,
     palette: Option<palette::Palette>,
     path: PathBuf,
+    api: api::State,
     plugins: plugins::State,
     engine: Option<MeshOrchestrator>,
     tab: Tab,
@@ -233,6 +236,7 @@ impl App {
             mission: Default::default(),
             palette: None,
             path,
+            api: api::State::default(),
             plugins: plugins::State::default(),
             engine: None,
             tab: Tab::Chats,
@@ -482,6 +486,10 @@ impl App {
             _ => None,
         };
         let mut task = self.dispatch(msg);
+        if self.tab != Tab::Settings || self.settings.section != settings::Section::Api {
+            self.api.key = Default::default();
+            self.api.confirm = false;
+        }
         if !self.remote_visible() && self.remote.qr.is_some() {
             task = Task::batch([task, self.remote_update(remote::Input::ToggleQr)]);
         }
@@ -502,6 +510,7 @@ impl App {
             self.agent_menu = None;
         }
         match msg {
+            Msg::Api(input) => return self.api_update(input),
             Msg::Plugin(input) => return self.plugin_update(input),
             Msg::CloseRequested(id) => self.autosave.close(id),
             Msg::SaveDrafts => return self.save_drafts(),
@@ -529,6 +538,7 @@ impl App {
                 return Task::batch([
                     self.reload(),
                     remote,
+                    self.api_update(api::Input::Load),
                     self.plugin_update(plugins::Input::Load),
                 ]);
             }
@@ -610,6 +620,20 @@ impl App {
                 }
             }
             Msg::Event(event) => {
+                if let Some(Event::ModelsUpdated { agent_id, models }) = &event {
+                    if let Some(AuthMode::ApiKey { secret_key_name }) =
+                        self.feed.data.agent(*agent_id).map(|a| &a.auth_mode)
+                    {
+                        if let Some(profile) = self
+                            .api
+                            .profiles
+                            .iter_mut()
+                            .find(|p| p.config.secret_key() == *secret_key_name)
+                        {
+                            profile.models = models.to_vec();
+                        }
+                    }
+                }
                 // Completed follows the assistant commit and identifies the
                 // responding agent even for a newly routed, off-screen chat.
                 let usage = match &event {
@@ -734,6 +758,9 @@ impl App {
                 }
                 self.notice = None;
                 if tab == Tab::Settings {
+                    if self.settings.section == settings::Section::Api {
+                        return self.api_update(api::Input::Load);
+                    }
                     return self.settings_diagnostics();
                 }
                 if tab == Tab::Logs {
@@ -1056,6 +1083,8 @@ impl App {
                     match field {
                         Msg::Name(s) => f.name = s,
                         Msg::Provider(p) => {
+                            f.api_service = None;
+                            f.api_model = None;
                             f.provider = p;
                             f.channel = match p {
                                 ProviderKind::Antigravity => AuthChannel::LocalDesktop,

@@ -3,10 +3,12 @@ use crate::settings::{Input, Section};
 use iced::widget::{column, Space};
 
 mod access;
-const SECTIONS: [(Section, &str, Icon); 7] = [
+mod services;
+const SECTIONS: [(Section, &str, Icon); 8] = [
     (Section::General, "General & Input", Icon::Settings),
     (Section::Appearance, "Appearance", Icon::Split),
     (Section::Accounts, "Accounts & Models", Icon::Chat),
+    (Section::Api, "API Services", Icon::Graph),
     (Section::Routing, "Routing & Permissions", Icon::Graph),
     (Section::Agents, "Agents & Projects", Icon::Folder),
     (Section::Remote, "Remote Control", Icon::Inbox),
@@ -120,6 +122,7 @@ impl App {
             Section::General => self.general_preferences(),
             Section::Appearance => self.appearance_preferences(),
             Section::Accounts => self.account_preferences(),
+            Section::Api => self.api_preferences(),
             Section::Routing => self.routing_preferences(),
             Section::Agents => self.agent_preferences(),
             Section::Remote => self.remote_preferences(),
@@ -347,7 +350,7 @@ impl App {
                         container(
                             column![
                                 title(short(&agent.name, 32), 15),
-                                note(provider(agent.provider_kind))
+                                note(agent_provider(agent))
                             ]
                             .spacing(4)
                         )
@@ -431,7 +434,7 @@ impl App {
                     controls = controls.push(link(lang.tr("Logout"), Msg::Run(Action::Logout(id))));
                 }
             }
-            let label = format!("{}  ·  {}", provider(a.provider_kind), short(&a.name, 36));
+            let label = format!("{}  ·  {}", agent_provider(a), short(&a.name, 36));
             list = list.push(card(
                 column![
                     row![

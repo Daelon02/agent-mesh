@@ -3215,3 +3215,108 @@ async fn plugins_and_mcp_agent_binding_and_tabs_render() -> AppResult<()> {
     }
     Ok(())
 }
+#[tokio::test]
+async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
+    use api::Input as Api;
+    let (engine, s) = fixture().await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    app.feed.replace(Data::load(&engine, s).await?);
+    app.selection = s;
+    let loaded = result_of(app.update(Msg::Api(Api::Open))).await?;
+    let _ = app.update(loaded);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let router=axum::Router::new().route("/v1beta/models",axum::routing::get(||async{
+        axum::Json(serde_json::json!({"models":[{"name":"models/gemini-test","displayName":"Gemini Test"}]}))
+    }));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let _ = app.update(Msg::Api(Api::Base(endpoint)));
+    let _ = app.update(Msg::Api(Api::Name("Research".into())));
+    let _ = app.update(Msg::Api(Api::Vendor(ApiVendor::Gemini)));
+    let _ = app.update(Msg::Api(Api::Key(" ".to_string().into())));
+    let failed = result_of(app.update(Msg::Api(Api::Save))).await?;
+    let _ = app.update(failed);
+    assert!(app.notice.is_some() && app.api.key.is_empty());
+    let retry_id = app
+        .api
+        .editing
+        .ok_or_else(|| AppError::NotFound("retry profile".into()))?;
+    let _ = app.update(Msg::Api(Api::Key(Uuid::now_v7().to_string().into())));
+    let saved = result_of(app.update(Msg::Api(Api::Save))).await?;
+    let _ = app.update(saved);
+    assert!(app.api.key.is_empty());
+    assert_eq!(app.api.editing, Some(retry_id));
+    assert_eq!(engine.list_api_services().await?.len(), 1);
+    let tested = result_of(app.update(Msg::Api(Api::Test))).await?;
+    let _ = app.update(tested);
+    server.abort();
+    let p = app
+        .api
+        .profiles
+        .first()
+        .ok_or_else(|| AppError::NotFound("profile".into()))?;
+    assert!(p.configured);
+    let id = p.config.id;
+    let model = ModelId("gemini-test".into());
+    assert_eq!(p.models.len(), 1);
+    assert_eq!(p.models[0].model_id, model);
+    for (lang, name) in [
+        (UiLanguage::English, "api-en"),
+        (UiLanguage::Ukrainian, "api-uk"),
+    ] {
+        app.settings.values.ui_language = lang;
+        capture(&app, 1320, 900, name)?;
+    }
+    let _ = app.update(Msg::Api(Api::Key(Uuid::now_v7().to_string().into())));
+    let _ = app.update(Msg::Settings(settings::Input::Section(
+        settings::Section::Agents,
+    )));
+    assert!(app.api.key.is_empty());
+    let _ = app.update(Msg::Open(Dialog::Agent(None)));
+    let _ = app.update(Msg::Name("Analyst".into()));
+    for input in [
+        Api::Channel,
+        Api::AgentVendor(ApiVendor::Gemini),
+        Api::Select(id),
+        Api::Model(model.clone()),
+    ] {
+        let _ = app.update(Msg::Api(input));
+    }
+    capture(&app, 1200, 800, "api-agent")?;
+    let f = app
+        .form
+        .as_ref()
+        .ok_or_else(|| AppError::NotFound("form".into()))?;
+    let Action::Agent(a, true) = f.submit(&app.feed.data)? else {
+        return Err(AppError::Validation("expected agent".into()));
+    };
+    assert_eq!(
+        a.auth_mode,
+        AuthMode::ApiKey {
+            secret_key_name: id.secret_key()
+        }
+    );
+    assert_eq!(a.selected_model, Some(model));
+    engine.create_agent(&a).await?;
+    engine.update_agent_position(a.id, 320., 184.).await?;
+    engine
+        .create_edge(A, a.id, EdgeMode::RequireApproval, None)
+        .await?;
+    let chat = engine.create_chat(a.id, "API research").await?;
+    app.form = None;
+    app.selection = Selection {
+        project: Some(a.workspace_id),
+        agent: Some(a.id),
+        chat: Some(chat.id),
+        split: None,
+    };
+    app.feed.replace(Data::load(&engine, app.selection).await?);
+    app.tab = Tab::Chats;
+    capture(&app, 1320, 840, "api-chat")?;
+    app.tab = Tab::Graph;
+    capture(&app, 1320, 840, "api-graph")?;
+    Ok(())
+}

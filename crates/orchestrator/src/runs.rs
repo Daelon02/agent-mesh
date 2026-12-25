@@ -163,6 +163,13 @@ impl MeshOrchestrator {
         }
         crate::catalog::require_connection(&agent)?;
         agent.selected_model = self.repo.chat_model(chat.id).await?;
+        if agent.auth_mode.channel() == core_domain::AuthChannel::ApiKey
+            && agent.selected_model.is_none()
+        {
+            return Err(AppError::Validation(
+                "Choose an API model before sending".into(),
+            ));
+        }
         if agent.auth_mode.channel() == core_domain::AuthChannel::OAuth
             && agent.selected_model.is_none()
         {
@@ -170,7 +177,7 @@ impl MeshOrchestrator {
                 "Use Login or Refresh Models and choose a model before sending.".into(),
             ));
         }
-        let provider = self.provider(&agent)?;
+        let provider = self.provider(&agent).await?;
         if !provider.supports_images() && user.files.iter().any(|f| f.body.image().is_some()) {
             return Err(AppError::Validation("This desktop connection accepts text and documents only. Choose an image-capable connection to send pictures.".into()));
         }
@@ -327,7 +334,10 @@ impl MeshOrchestrator {
         let mut request = ChatRequest::new(std::mem::take(&mut job.input.prompt));
         request.attach(&std::mem::take(&mut job.input.files));
         let channel = job.agent.auth_mode.channel();
-        let stateless = channel == core_domain::AuthChannel::OAuth;
+        let stateless = matches!(
+            channel,
+            core_domain::AuthChannel::OAuth | core_domain::AuthChannel::ApiKey
+        );
         if stateless || job.chat.external_thread_id.is_none() {
             let imported = self.repo.imported_message_count(job.chat.id).await?;
             if stateless || imported > 0 || channel == core_domain::AuthChannel::Subscription {
@@ -357,7 +367,9 @@ impl MeshOrchestrator {
         .collect::<Vec<_>>()
         .join("\n\n");
         request.system_prompt = (!system.is_empty()).then_some(system);
-        request.external_thread_id = job.chat.external_thread_id.to_owned();
+        if channel != core_domain::AuthChannel::ApiKey {
+            request.external_thread_id = job.chat.external_thread_id.to_owned();
+        }
         request.model = job.agent.selected_model.to_owned();
         request.events = Some(tx);
         self.emit(Event::RunProgress {
@@ -448,6 +460,9 @@ impl MeshOrchestrator {
 fn safe_failure(error: &AppError) -> &'static str {
     match error {
         AppError::Attachment(reason) => reason,
+        AppError::Provider(reason) if reason == "API rate limit or quota exceeded" => {
+            "API rate limit or quota exceeded"
+        }
         AppError::Auth(_) => "Authentication required",
         AppError::Storage(_) | AppError::NotFound(_) => "Failed to persist conversation",
         AppError::Validation(_) => "Invalid request or response",

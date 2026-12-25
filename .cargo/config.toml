@@ -1,4 +1,7 @@
 [env]
+AGENT_MESH_OPENAI_API_ROOT = "https://api.openai.com"
+AGENT_MESH_GEMINI_API_ROOT = "https://generativelanguage.googleapis.com"
+AGENT_MESH_ANTHROPIC_API_ROOT = "https://api.anthropic.com"
 AGENT_MESH_CODEX_MANAGE_USAGE = "https://chatgpt.com/codex/settings/usage"
 AGENT_MESH_CLAUDE_MANAGE_USAGE = "https://claude.ai/settings/usage"
 AGENT_MESH_GOOGLE_MANAGE_USAGE = "https://antigravity.google/docs/plans/"

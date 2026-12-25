@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/api-services",
     "crates/mcp",
     "crates/attachment-codec",
     "crates/core-domain",
@@ -24,6 +25,8 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+api-services = { path = "crates/api-services" }
+zeroize = "1"
 mcp = { path = "crates/mcp" }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 serde_yaml_ng = "0.10"

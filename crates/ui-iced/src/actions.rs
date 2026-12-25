@@ -23,6 +23,8 @@ pub struct Form {
     pub group: ChatGroup,
     pub provider: ProviderKind,
     pub channel: AuthChannel,
+    pub api_service: Option<ApiServiceId>,
+    pub api_model: Option<ModelId>,
     pub endpoint: String,
     pub system: iced::widget::text_editor::Content,
 }
@@ -35,6 +37,8 @@ impl Form {
             group: ChatGroup::Automatic,
             provider: ProviderKind::Antigravity,
             channel: AuthChannel::LocalDesktop,
+            api_service: None,
+            api_model: None,
             endpoint: String::new(),
             system: iced::widget::text_editor::Content::new(),
         };
@@ -51,6 +55,10 @@ impl Form {
                     form.provider = a.provider_kind;
                     form.system = iced::widget::text_editor::Content::with_text(&a.system_prompt);
                     form.channel = a.auth_mode.channel();
+                    if let AuthMode::ApiKey { secret_key_name } = &a.auth_mode {
+                        form.api_service = ApiServiceId::from_key(secret_key_name).ok();
+                        form.api_model = a.selected_model.clone();
+                    }
                     if let AuthMode::LocalDesktop { endpoint, .. } = &a.auth_mode {
                         form.endpoint = endpoint.clone().unwrap_or_default();
                     }
@@ -111,6 +119,12 @@ impl Form {
                 let session = SessionState::Disconnected;
                 let agent_id = id.unwrap_or_else(|| AgentId(Uuid::now_v7()));
                 let mode = match self.channel {
+                    AuthChannel::ApiKey => AuthMode::ApiKey {
+                        secret_key_name: self
+                            .api_service
+                            .ok_or_else(|| AppError::Validation("Select an API service".into()))?
+                            .secret_key(),
+                    },
                     AuthChannel::Subscription => AuthMode::Subscription { session },
                     AuthChannel::OAuth => {
                         let key = match id.and_then(|id| data.agent(id)) {
@@ -194,6 +208,9 @@ impl Form {
                 if !same_transport {
                     agent.auth_mode = mode;
                     agent.selected_model = None;
+                }
+                if self.channel == AuthChannel::ApiKey {
+                    agent.selected_model = self.api_model.clone()
                 }
                 agent.name = name;
                 agent.provider_kind = self.provider;

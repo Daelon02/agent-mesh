@@ -8,5 +8,6 @@ mod sqlite;
 
 pub use repository::{AttachmentRecord, MeshRepository, MessageLink};
 pub use secrets::{InMemorySecretStore, KeyringSecretStore, SecretStore};
+pub use sqlite::api::ApiServiceRepository;
 pub use sqlite::plugins::PluginRepository;
 pub use sqlite::SqliteRepository;

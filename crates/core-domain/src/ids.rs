@@ -17,6 +17,7 @@ macro_rules! uuid_id {
 
 uuid_id!(WorkspaceId);
 uuid_id!(AgentId);
+uuid_id!(ApiServiceId);
 uuid_id!(ChatId);
 uuid_id!(MessageId);
 uuid_id!(EdgeId);

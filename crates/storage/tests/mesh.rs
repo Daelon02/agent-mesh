@@ -764,3 +764,75 @@ async fn plugins_round_trip_model_bindings_and_cascade() -> AppResult<()> {
     assert!(r.list_mcp_servers().await?.is_empty());
     Ok(())
 }
+#[tokio::test]
+async fn api_service_crud_and_profile_scoped_catalog() -> AppResult<()> {
+    use storage::ApiServiceRepository;
+    let db = memory().await?;
+    let mut profile = ApiServiceConfig {
+        id: ApiServiceId(Uuid::from_u128(3)),
+        name: "Team's project".into(),
+        vendor: ApiVendor::Gemini,
+        base_url: None,
+        created_at: NOW,
+    };
+    db.save_api_service(&profile).await?;
+    assert_eq!(
+        db.list_api_services().await?,
+        std::slice::from_ref(&profile)
+    );
+    let mut bad = profile.clone();
+    for name in [
+        " ".into(),
+        "a".repeat(161),
+        "sk-proj-example".into(),
+        "key\n".into(),
+    ] {
+        bad.name = name;
+        assert!(db.save_api_service(&bad).await.is_err());
+    }
+    bad = profile.clone();
+    bad.base_url = Some("https://example.invalid/?key=value".into());
+    assert!(db.save_api_service(&bad).await.is_err());
+    assert_eq!(db.get_api_service(profile.id).await?, profile);
+    let mut a = agent(A, FIRST, profile.vendor.provider());
+    a.auth_mode = AuthMode::ApiKey {
+        secret_key_name: profile.secret_key(),
+    };
+    let model = ModelDescriptor {
+        model_id: ModelId("a".into()),
+        display_name: "A".into(),
+        auth_channel: AuthChannel::ApiKey,
+        provider_kind: a.provider_kind,
+        tier_hint: None,
+    };
+    db.cache_api_models(&profile, std::slice::from_ref(&model), NOW)
+        .await?;
+    profile.name = "Renamed".into();
+    db.save_api_service(&profile).await?;
+    assert_eq!(
+        db.load_agent_models(&a).await?,
+        std::slice::from_ref(&model)
+    );
+    let other = ApiServiceConfig {
+        id: ApiServiceId(Uuid::from_u128(4)),
+        ..profile.clone()
+    };
+    db.save_api_service(&other).await?;
+    assert!(db.api_models(&other).await?.is_empty());
+    a.auth_mode = AuthMode::Subscription {
+        session: SessionState::Ready,
+    };
+    assert!(db.load_agent_models(&a).await?.is_empty());
+    profile.base_url = Some("https://example.invalid".into());
+    db.save_api_service(&profile).await?;
+    assert!(db.api_models(&profile).await?.is_empty());
+    db.cache_api_models(&profile, &[model], NOW).await?;
+    db.delete_api_service(profile.id).await?;
+    assert!(db.api_models(&profile).await?.is_empty());
+    assert!(matches!(
+        db.get_api_service(profile.id).await,
+        Err(AppError::NotFound(_))
+    ));
+    assert_eq!(db.list_api_services().await?, [other]);
+    Ok(())
+}

@@ -1041,3 +1041,225 @@ async fn changed_mcp_endpoint_does_not_reuse_auth_or_bindings() -> AppResult<()>
     assert!(!cat.configured.contains(&key) && cat.bindings.is_empty());
     Ok(())
 }
+#[tokio::test]
+async fn api_credentials_follow_only_the_original_destination() -> AppResult<()> {
+    use std::sync::Arc;
+    use storage::{InMemorySecretStore, SecretStore, SqliteRepository};
+    use uuid::Uuid;
+    let store = Arc::new(InMemorySecretStore::default());
+    let registry = ProviderRegistry::new(std::env::temp_dir()).with_secret_store(store.clone());
+    let e = orchestrator::MeshOrchestrator::new(
+        Arc::new(SqliteRepository::connect_and_migrate("sqlite::memory:").await?),
+        Arc::new(registry),
+    );
+    let mut cfg = ApiServiceConfig {
+        id: ApiServiceId(Uuid::now_v7()),
+        name: "Office".into(),
+        vendor: ApiVendor::Gemini,
+        base_url: None,
+        created_at: 2,
+    };
+    let key = Uuid::now_v7().to_string();
+    e.save_api_service(&cfg).await?;
+    assert!(!e.list_api_services().await?[0].configured);
+    e.save_api_service_key(cfg.id, &key).await?;
+    cfg.name = "Home".into();
+    e.save_api_service(&cfg).await?;
+    assert!(e.list_api_services().await?[0].configured);
+    let ws = e.create_workspace("project").await?.id;
+    let mut a = agent(A, ws, ProviderKind::Gemini);
+    a.auth_mode = AuthMode::ApiKey {
+        secret_key_name: cfg.secret_key(),
+    };
+    e.create_agent(&a).await?;
+    let chat = e.create_chat(A, "Chat").await?;
+    let old = cfg.clone();
+    cfg.base_url = Some("http://localhost:1".into());
+    e.save_api_service(&cfg).await?;
+    assert!(matches!(
+        store.get_secret(&cfg.secret_key()),
+        Err(AppError::NotFound(_))
+    ));
+    assert!(e.set_api_key(&old, &key).await.is_err());
+    assert!(matches!(
+        e.send_user_message(chat.id, "no fallback").await,
+        Err(AppError::Auth(_))
+    ));
+    assert!(e.list_messages(chat.id).await?.is_empty());
+    assert_eq!(e.get_agent(A).await?.auth_mode, a.auth_mode);
+    e.save_api_service_key(cfg.id, &key).await?;
+    cfg.vendor = ApiVendor::Anthropic;
+    e.save_api_service(&cfg).await?;
+    assert!(!e.list_api_services().await?[0].configured);
+    e.save_api_service_key(cfg.id, &key).await?;
+    assert!(matches!(
+        e.refresh_models(A).await,
+        Err(AppError::Validation(_))
+    ));
+    e.delete_api_service(cfg.id).await?;
+    assert!(e.list_api_services().await?.is_empty());
+    assert!(matches!(
+        store.get_secret(&cfg.secret_key()),
+        Err(AppError::NotFound(_))
+    ));
+    assert!(matches!(
+        e.refresh_models(A).await,
+        Err(AppError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn api_graph_history_skills_inbox_and_interrupted_reply() -> AppResult<()> {
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
+    use orchestrator::PluginChange as Change;
+    use serde_json::{json, Value};
+    use uuid::Uuid;
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let router=Router::new()
+      .route("/v1/models",get(||async{Json(json!({"data":[{"id":"selected"}]}))}))
+      .route("/mcp",post(|Json(v):Json<Value>|async move{
+          let result=match v["method"].as_str(){
+              Some("initialize")=>json!({"protocolVersion":"2025-06-18"}),
+              Some("tools/list")=>json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]}),
+              Some("tools/call")=>json!({"content":[{"type":"text","text":"verified-result"}]}),
+              _=>json!({})
+          };
+          Json(json!({"jsonrpc":"2.0","id":v["id"],"result":result}))
+      }))
+      .route("/v1/responses",post(|Json(v):Json<Value>|async move{
+          assert_eq!(v["instructions"],"Global\n\n## Review\nFollow skill\n\ninstruction");
+          assert_eq!(v["tools"][0]["name"],"mesh_0_lookup");
+          let input=v["input"].to_string();
+          if input.contains("break stream"){
+              assert!(input.contains("file.txt") && input.contains("earlier document") && input.contains("verified answer"));
+              return format!("data: {}\n\n",json!({"type":"response.output_text.delta","delta":"incomplete"}))
+          }
+          let event=if input.contains("verified-result"){
+              json!({"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"verified answer"}]}]}})
+          }else{
+              json!({"type":"response.completed","response":{"output":[{"type":"function_call","name":"mesh_0_lookup","call_id":"1","arguments":"{}"}]}})
+          };
+          format!("data: {event}\n\n")
+      }));
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let service = ApiServiceConfig {
+        id: ApiServiceId(Uuid::now_v7()),
+        name: "Test".into(),
+        vendor: ApiVendor::OpenAi,
+        base_url: Some(url.clone()),
+        created_at: 1,
+    };
+    e.save_api_service(&service).await?;
+    e.save_api_service_key(service.id, &Uuid::now_v7().to_string())
+        .await?;
+    let models = e.test_api_service(service.id).await?;
+    assert_eq!(models.len(), 1);
+    let mut a = agent(B, mesh.project, ProviderKind::ChatGpt);
+    assert!(e.load_cached_models(B).await?.is_empty());
+    a.auth_mode = AuthMode::ApiKey {
+        secret_key_name: service.secret_key(),
+    };
+    e.update_agent(&a).await?;
+    assert_eq!(e.load_cached_models(B).await?, models);
+    let mut settings = e.load_settings().await?;
+    settings.global_instructions = "Global".into();
+    e.save_settings(&settings).await?;
+    let server_id = McpServerId(Uuid::now_v7());
+    let skill_id = SkillId(Uuid::now_v7());
+    for change in [
+        Change::Server(McpServerConfig {
+            id: server_id,
+            name: "docs".into(),
+            description: String::new(),
+            transport: McpTransport::Http {
+                url: format!("{url}/mcp"),
+                auth_secret_key: None,
+            },
+        }),
+        Change::Skill(SkillRecord {
+            id: skill_id,
+            name: "Review".into(),
+            body: "Follow skill".into(),
+            source: "local".into(),
+            description: String::new(),
+        }),
+        Change::Bind(AgentMcpBinding {
+            agent_id: B,
+            server_id,
+            policy: McpApprovalPolicy::AskInInbox,
+            model: None,
+        }),
+        Change::SkillBind(AgentSkillBinding {
+            agent_id: B,
+            skill_id,
+            model: a.selected_model.clone(),
+        }),
+    ] {
+        e.change_plugin(change).await?;
+    }
+    e.create_edge(A, B, AUTO, None).await?;
+    e.create_edge(B, C, AUTO, None).await?;
+    let mut events = e.subscribe();
+    e.send_user_message(mesh.chat, "route").await?;
+    tokio::time::timeout(LIMIT, async {
+        while let Ok(event) = events.recv().await {
+            if let Event::ToolApprovalRequested { call } = event {
+                assert_eq!(call.agent, B);
+                e.mcp().decide(call.id, true)?;
+                return Ok(());
+            }
+        }
+        Err(AppError::Cancelled)
+    })
+    .await
+    .map_err(|_| AppError::Validation("missing approval".into()))??;
+    mesh.idle().await?;
+    assert!(mesh
+        .probe
+        .calls
+        .lock()
+        .await
+        .iter()
+        .any(|call| call.agent == C && call.prompt.contains("verified answer")));
+    let chat = e.list_chats(B).await?[0].id;
+    e.change_plugin(Change::Bind(AgentMcpBinding {
+        agent_id: B,
+        server_id,
+        policy: McpApprovalPolicy::Auto,
+        model: None,
+    }))
+    .await?;
+    e.send_with_attachments(
+        chat,
+        "read",
+        vec![Attachment {
+            preview: AttachmentPreview {
+                name: "file.txt".into(),
+                size: 16,
+                thumbnail: None,
+            },
+            body: AttachmentBody::Text("earlier document".into()),
+        }],
+    )
+    .await?;
+    mesh.idle().await?;
+    let before = e.list_messages(chat).await?;
+    assert_eq!(before.len(), 4);
+    e.send_user_message(chat, "break stream").await?;
+    mesh.idle().await?;
+    let after = e.list_messages(chat).await?;
+    assert_eq!(after.len(), 5);
+    assert_eq!(after[4].role, MessageRole::User);
+    assert!(e.get_chat(chat).await?.external_thread_id.is_none());
+    task.abort();
+    Ok(())
+}

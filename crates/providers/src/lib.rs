@@ -174,7 +174,10 @@ pub trait AgentProvider: Send + Sync {
     fn supports_images(&self) -> bool {
         matches!(
             self.auth_channel(),
-            AuthChannel::OAuth | AuthChannel::Subscription | AuthChannel::WebSubscription
+            AuthChannel::ApiKey
+                | AuthChannel::OAuth
+                | AuthChannel::Subscription
+                | AuthChannel::WebSubscription
         )
     }
     async fn usage(&self) -> AppResult<usage::Usage> {
@@ -213,7 +216,7 @@ fn http_client() -> AppResult<reqwest::Client> {
         .map_err(|_| failure("cannot initialize local HTTP client"))
 }
 
-async fn cancellable<T>(
+pub async fn cancellable<T>(
     cancel: &CancellationToken,
     work: impl Future<Output = AppResult<T>>,
 ) -> AppResult<T> {

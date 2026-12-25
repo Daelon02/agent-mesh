@@ -1,5 +1,6 @@
 //! Pure domain types. Callers supply IDs and UTC timestamps (Unix milliseconds).
 
+mod api;
 mod attachment;
 mod error;
 mod graph;
@@ -8,6 +9,7 @@ mod model;
 mod settings;
 mod state;
 
+pub use api::*;
 pub use attachment::*;
 pub use error::{AppError, AppResult};
 pub use graph::{would_create_cycle, would_create_cycle_from_pairs};

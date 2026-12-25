@@ -197,13 +197,10 @@ pub(super) fn message(row: SqliteRow) -> sqlx::Result<ChatMessage> {
 pub(super) fn model(row: SqliteRow) -> sqlx::Result<ModelDescriptor> {
     Ok(ModelDescriptor {
         provider_kind: variant(&row, "provider_kind")?,
-        auth_channel: if row
-            .try_get::<&str, _>("auth_channel")?
-            .starts_with("OAuth:")
-        {
-            core_domain::AuthChannel::OAuth
-        } else {
-            variant(&row, "auth_channel")?
+        auth_channel: match row.try_get::<&str, _>("auth_channel")?.split_once(':') {
+            Some(("OAuth", _)) => core_domain::AuthChannel::OAuth,
+            Some(("ApiKey", _)) => core_domain::AuthChannel::ApiKey,
+            _ => variant(&row, "auth_channel")?,
         },
         model_id: ModelId(row.try_get("model_id")?),
         display_name: row.try_get("display_name")?,

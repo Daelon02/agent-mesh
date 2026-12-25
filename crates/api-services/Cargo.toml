@@ -1,0 +1,21 @@
+[package]
+name = "api-services"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+core-domain.workspace = true
+providers.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls"] }
+serde_json.workspace = true
+storage.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+uuid.workspace = true

@@ -305,7 +305,7 @@ fn chat_row(
     let selected = data.selection.chat == Some(c.id);
     let model = data.model(c.id).map_or(lang.tr("Default"), |m| &m.0);
     let agent = data.agent(c.agent_id);
-    let ai = agent.map_or("", |a| provider(a.provider_kind));
+    let ai = agent.map_or("", |a| agent_provider(a));
     let mut details = format!("{}  ·  {}  ·  {}", data.name(lang, c.agent_id), ai, model);
     let color = if data.active(c.id) {
         ACCENT
@@ -329,6 +329,9 @@ fn chat_row(
     let selecting = app.nav.filter == ChatFilter::Drafts;
     if !selecting || pinned {
         label = label.push(icon(if pinned { Icon::Pin } else { Icon::Chat }, color));
+    }
+    if agent.is_some_and(|a| a.auth_mode.channel() == AuthChannel::ApiKey) {
+        label = label.push(badge("API", MANUAL))
     }
     label = label.push(title);
     if let Some((_, outcome)) = app.mission.unread.get(&c.id) {
@@ -472,7 +475,7 @@ impl App {
             .iter()
             .map(|node| {
                 let a = &node.agent;
-                let ai = provider(a.provider_kind);
+                let ai = agent_provider(a);
                 let label = if names
                     .get(&(a.provider_kind, a.name.as_str()))
                     .is_some_and(|n| *n > 1)
@@ -591,9 +594,7 @@ impl App {
                 if drafts_only && preview.is_none() {
                     continue;
                 }
-                let ai = d
-                    .agent(c.agent_id)
-                    .map_or("", |a| provider(a.provider_kind));
+                let ai = d.agent(c.agent_id).map_or("", |a| agent_provider(a));
                 if q.is_empty()
                     || [
                         c.title.as_str(),

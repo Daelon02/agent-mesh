@@ -34,7 +34,7 @@ fn validate_agent(agent: &AgentConfig) -> AppResult<()> {
             AuthChannel::WebSubscription
         ) | (
             ProviderKind::ChatGpt | ProviderKind::Gemini | ProviderKind::ClaudeDesktop,
-            AuthChannel::OAuth
+            AuthChannel::OAuth | AuthChannel::ApiKey
         ) | (
             ProviderKind::Gemini | ProviderKind::ClaudeDesktop,
             AuthChannel::Subscription
@@ -175,6 +175,7 @@ impl MeshOrchestrator {
 
     pub async fn create_agent(&self, agent: &AgentConfig) -> AppResult<()> {
         validate_agent(agent)?;
+        self.validate_api_agent(agent).await?;
         let _guard = self.state.lock().await;
         self.repo.get_workspace(agent.workspace_id).await?;
         self.repo.create_agent(agent).await?;
@@ -190,6 +191,7 @@ impl MeshOrchestrator {
     }
     pub async fn update_agent(&self, agent: &AgentConfig) -> AppResult<()> {
         validate_agent(agent)?;
+        self.validate_api_agent(agent).await?;
         let state = self.state.lock().await;
         if state.active.values().any(|run| run.agent == agent.id) {
             return Err(busy());
@@ -502,7 +504,15 @@ impl MeshOrchestrator {
     pub async fn refresh_models(&self, agent_id: AgentId) -> AppResult<Vec<ModelDescriptor>> {
         let agent = self.get_agent(agent_id).await?;
         require_connection(&agent)?;
-        let models = self.provider(&agent)?.list_models().await?;
+        if let AuthMode::ApiKey { secret_key_name } = &agent.auth_mode {
+            return self
+                .fetch_api_models(
+                    core_domain::ApiServiceId::from_key(secret_key_name)?,
+                    Some(&agent),
+                )
+                .await;
+        }
+        let models = self.provider(&agent).await?.list_models().await?;
         self.repo
             .cache_agent_models(&agent, &models, now_ms()?)
             .await?;
@@ -533,7 +543,8 @@ impl MeshOrchestrator {
                 session: core_domain::SessionState::Ready,
             };
             connection.selected_model = None;
-            self.provider(&connection)?
+            self.provider(&connection)
+                .await?
                 .login_with_progress(&report)
                 .await?;
             report(providers::LoginStage::LoadingModels);
@@ -558,14 +569,17 @@ impl MeshOrchestrator {
             self.emit(Event::Updated(Entity::Agent(agent_id)));
             return Ok(());
         }
-        self.provider(&agent)?.login_with_progress(&report).await?;
+        self.provider(&agent)
+            .await?
+            .login_with_progress(&report)
+            .await?;
         report(providers::LoginStage::LoadingModels);
         self.session(&agent, core_domain::SessionState::Ready).await
     }
 
     pub async fn logout_agent(&self, agent_id: AgentId) -> AppResult<()> {
         let agent = self.get_agent(agent_id).await?;
-        self.provider(&agent)?.logout().await?;
+        self.provider(&agent).await?.logout().await?;
         self.repo.cache_agent_models(&agent, &[], now_ms()?).await?;
         self.session(&agent, core_domain::SessionState::Disconnected)
             .await
@@ -599,7 +613,7 @@ impl MeshOrchestrator {
     pub async fn agent_usage(&self, agent_id: AgentId) -> AppResult<providers::usage::Usage> {
         let agent = self.get_agent(agent_id).await?;
         require_connection(&agent)?;
-        let provider = self.provider(&agent)?;
+        let provider = self.provider(&agent).await?;
         tokio::time::timeout(std::time::Duration::from_secs(25), provider.usage())
             .await
             .map_err(|_| AppError::Provider("Quota check timed out".into()))?
@@ -610,7 +624,7 @@ impl MeshOrchestrator {
         if require_connection(&agent).is_err() {
             return Ok(ProviderHealth::AwaitingManualLogin);
         }
-        let health = self.provider(&agent)?.health().await;
+        let health = self.provider(&agent).await?.health().await;
         match health {
             ProviderHealth::Ready => {
                 self.session(&agent, core_domain::SessionState::Ready)

@@ -29,7 +29,9 @@ pub struct MessageLink {
 /// Missing single records return AppError::NotFound. Updates preserve creation
 /// time and ownership. Lists are ordered by creation time, then ID.
 #[async_trait]
-pub trait MeshRepository: Send + Sync + crate::PluginRepository {
+pub trait MeshRepository:
+    Send + Sync + crate::PluginRepository + crate::ApiServiceRepository
+{
     async fn load_settings(&self) -> AppResult<core_domain::AppSettings>;
     async fn save_settings(&self, settings: &core_domain::AppSettings) -> AppResult<()>;
     async fn create_workspace(&self, value: &Workspace) -> AppResult<()>;

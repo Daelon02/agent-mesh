@@ -89,6 +89,14 @@ pub fn short(s: &str, max: usize) -> String {
         s.into()
     }
 }
+pub fn agent_provider(a: &AgentConfig) -> &'static str {
+    match (&a.auth_mode, a.provider_kind) {
+        (AuthMode::ApiKey { .. }, ProviderKind::ChatGpt) => "OpenAI · API",
+        (AuthMode::ApiKey { .. }, ProviderKind::Gemini) => "Gemini · API",
+        (AuthMode::ApiKey { .. }, ProviderKind::ClaudeDesktop) => "Anthropic · API",
+        _ => provider(a.provider_kind),
+    }
+}
 pub fn provider(p: ProviderKind) -> &'static str {
     match p {
         ProviderKind::ChatGpt => "ChatGPT",
@@ -1079,28 +1087,44 @@ impl App {
             );
         }
         if matches!(f.dialog, Dialog::Agent(_)) {
-            fields = fields.push(section(lang.tr("Provider"))).push(
-                row([
-                    ProviderKind::Antigravity,
-                    ProviderKind::ChatGpt,
-                    ProviderKind::Gemini,
-                    ProviderKind::ClaudeDesktop,
+            let api = f.channel == AuthChannel::ApiKey;
+            fields = fields.push(
+                row![
+                    tab(
+                        lang.tr("Subscription / Desktop"),
+                        Msg::Provider(f.provider),
+                        !api
+                    ),
+                    tab(lang.tr("API Key"), Msg::Api(api::Input::Channel), api)
                 ]
-                .into_iter()
-                .map(|p| tab(provider(p), Msg::Provider(p), p == f.provider)))
-                .spacing(4),
+                .spacing(6),
             );
-            if f.provider == ProviderKind::Antigravity {
-                fields = fields
-                    .push(section(lang.tr("Local bridge URL")))
-                    .push(field(lang.tr("Local endpoint"), &f.endpoint, Msg::Endpoint))
-                    .push(note(
-                        lang.tr("Leave blank to use AGENT_MESH_ANTIGRAVITY_URL."),
-                    ));
-            } else if !matches!(f.channel, AuthChannel::Subscription | AuthChannel::OAuth) {
-                fields = fields.push(note(
+            if api {
+                fields = fields.push(self.api_agent(f))
+            } else {
+                fields = fields.push(section(lang.tr("Provider"))).push(
+                    row([
+                        ProviderKind::Antigravity,
+                        ProviderKind::ChatGpt,
+                        ProviderKind::Gemini,
+                        ProviderKind::ClaudeDesktop,
+                    ]
+                    .into_iter()
+                    .map(|p| tab(provider(p), Msg::Provider(p), p == f.provider)))
+                    .spacing(4),
+                );
+                if f.provider == ProviderKind::Antigravity {
+                    fields = fields
+                        .push(section(lang.tr("Local bridge URL")))
+                        .push(field(lang.tr("Local endpoint"), &f.endpoint, Msg::Endpoint))
+                        .push(note(
+                            lang.tr("Leave blank to use AGENT_MESH_ANTIGRAVITY_URL."),
+                        ));
+                } else if !matches!(f.channel, AuthChannel::Subscription | AuthChannel::OAuth) {
+                    fields = fields.push(note(
                     lang.tr("Existing connection retained. Choose the provider again to use its default sign-in."),
                 ));
+                }
             }
             fields = fields.push(section(lang.tr("System prompt"))).push(
                 text_editor(&f.system)
@@ -1180,7 +1204,10 @@ impl App {
         let Some(a) = d.agent(agent) else {
             return note(lang.tr("Agent unavailable"));
         };
-        let mut models = if a.auth_mode.channel() == AuthChannel::OAuth {
+        let mut models = if matches!(
+            a.auth_mode.channel(),
+            AuthChannel::ApiKey | AuthChannel::OAuth
+        ) {
             Vec::new()
         } else {
             vec![Choice(None, lang.tr("Default model").into())]

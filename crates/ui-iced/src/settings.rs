@@ -8,6 +8,7 @@ pub enum Section {
     General,
     Appearance,
     Accounts,
+    Api,
     Routing,
     Agents,
     Remote,
@@ -107,6 +108,9 @@ impl App {
         match input {
             Input::Section(section) => {
                 self.settings.section = section;
+                if section == Section::Api {
+                    return self.api_update(api::Input::Load);
+                }
                 return iced::widget::scrollable::snap_to(
                     iced::widget::scrollable::Id::new("settings-body"),
                     iced::widget::scrollable::RelativeOffset::START,
