@@ -40,7 +40,7 @@ pub fn parse(
     if byte_len > BYTES || title.trim().is_empty() || looks_secret(&title) {
         return Err(invalid());
     }
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = hex::encode(Sha256::digest(&bytes));
     let chunks = match kind {
         KnowledgeSource::Chat => split(std::str::from_utf8(&bytes).map_err(|_| invalid())?)?,
         KnowledgeSource::File => {
