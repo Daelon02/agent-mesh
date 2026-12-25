@@ -1564,8 +1564,18 @@ impl App {
                 Msg::Scope(GraphScope::AllProjects),
                 g.scope == GraphScope::AllProjects,
             ))
-            // Let the hint wrap before the action loses its label during a DPI change.
-            .push(container(note(lang.tr("Drag to pan  ·  Scroll to zoom"))).align_right(Fill))
+            // During a monitor change the new scale can precede the resize.
+            // Keep two lines for the hint even with wider fallback fonts.
+            .push(
+                container(
+                    text(lang.tr("Drag to pan  ·  Scroll to zoom"))
+                        .size(12)
+                        .color(MUTED),
+                )
+                .align_right(Fill)
+                .max_height(34)
+                .clip(true),
+            )
             .push(soft(lang.tr("Fit"), Msg::Camera(None)));
         let projects: HashMap<_, _> = d
             .graph
