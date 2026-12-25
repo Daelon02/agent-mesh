@@ -2909,6 +2909,7 @@ dependencies = [
  "attachment-codec",
  "axum",
  "core-domain",
+ "hex",
  "serde_json",
  "sha2 0.11.3",
  "storage",
