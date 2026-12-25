@@ -1,231 +1,60 @@
 use super::drag::{Directory, Row};
 use super::*;
-use iced::widget::canvas::{Path, Stroke};
+pub(super) use crate::icons::Icon;
 use iced::widget::column;
+use iced::widget::svg;
 use iced::widget::{tooltip, tooltip::Position};
 
 const ON: Color = RAISED;
 const DIM: Color = MUTED;
 const LABEL: Color = TEXT;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Icon {
-    Search,
-    Inbox,
-    Graph,
-    Plugins,
-    Knowledge,
-    Logs,
-    Split,
-    Inspector,
-    Import,
-    Chat,
-    Folder,
-    Pin,
-    Copy,
-    Down,
-    Right,
-    Plus,
-    Check,
-    Send,
-    Stop,
-    Settings,
-    Close,
+pub(super) fn icon(kind: Icon, color: Color) -> Ui<'static> {
+    vector(kind.asset(), Some(color), 18)
 }
-struct Glyph(Icon, Color);
+
+pub(super) fn vector(
+    asset: &'static crate::icons::Asset,
+    color: Option<Color>,
+    size: u16,
+) -> Ui<'static> {
+    surface_canvas(Glyph { asset, color }, size)
+}
+
+struct Glyph {
+    asset: &'static crate::icons::Asset,
+    color: Option<Color>,
+}
+
+#[derive(Default)]
+struct GlyphCache(std::cell::RefCell<Option<(u64, svg::Style, iced_tiny_skia::geometry::Cache)>>);
+
 impl canvas::Program<Msg> for Glyph {
-    type State = IconCache;
+    type State = GlyphCache;
     fn draw(
         &self,
-        state: &IconCache,
-        renderer: &iced::Renderer,
+        state: &GlyphCache,
+        _: &iced::Renderer,
         theme: &Theme,
-        b: iced::Rectangle,
+        bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let color = tint(theme, self.1);
-        state.draw(renderer, b, Some(self.0), color, |f| self.0.paint(f, color))
-    }
-}
-
-impl Icon {
-    fn paint(self, f: &mut canvas::Frame, color: Color) {
-        let pt = Point::new;
-        let stroke = Stroke::default()
-            .with_width(1.35)
-            .with_color(color)
-            .with_line_cap(canvas::LineCap::Round)
-            .with_line_join(canvas::LineJoin::Round);
-        let lines = |points: &[(f32, f32)]| {
-            Path::new(|p| {
-                for (i, &(x, y)) in points.iter().enumerate() {
-                    if i == 0 {
-                        p.move_to(pt(x, y));
-                    } else {
-                        p.line_to(pt(x, y));
-                    }
-                }
-            })
+        let style = svg::Style {
+            color: self.color.map(|color| tint(theme, color)),
         };
-        let mut line = |points: &[(f32, f32)]| {
-            // Purely horizontal/vertical strokes have empty bounds in Tiny Skia.
-            if let &[(x, y), (u, v)] = points {
-                if x == u || y == v {
-                    f.fill(
-                        &Path::rectangle(
-                            pt(x.min(u) - 0.65, y.min(v) - 0.65),
-                            Size::new((x - u).abs() + 1.3, (y - v).abs() + 1.3),
-                        ),
-                        color,
-                    );
-                    return;
-                }
-            }
-            f.stroke(&lines(points), stroke)
-        };
-        use Icon::*;
-        match self {
-            Check => line(&[(3., 9.), (7., 13.), (15., 5.)]),
-            Knowledge => {
-                line(&[
-                    (2., 3.),
-                    (6., 3.),
-                    (9., 5.),
-                    (12., 3.),
-                    (16., 3.),
-                    (16., 14.),
-                    (12., 14.),
-                    (9., 16.),
-                    (6., 14.),
-                    (2., 14.),
-                    (2., 3.),
-                ]);
-                line(&[(9., 5.), (9., 16.)]);
-            }
-            Plugins => {
-                for (x, y) in [(2., 2.), (10., 2.), (2., 10.), (10., 10.)] {
-                    f.stroke(&Path::rectangle(pt(x, y), Size::new(5., 5.)), stroke);
-                }
-            }
-            Plus => {
-                line(&[(3., 9.), (15., 9.)]);
-                line(&[(9., 3.), (9., 15.)]);
-            }
-            Close => {
-                line(&[(4., 4.), (14., 14.)]);
-                line(&[(4., 14.), (14., 4.)]);
-            }
-            Right => line(&[(7., 5.), (11., 9.), (7., 13.)]),
-            Down => line(&[(5., 7.), (9., 11.), (13., 7.)]),
-            Send => {
-                line(&[(3.5, 8.), (9., 2.5), (14.5, 8.)]);
-                line(&[(9., 2.5), (9., 15.5)]);
-            }
-            Stop => f.fill(&Path::rectangle(pt(4., 4.), Size::new(10., 10.)), color),
-            Search => {
-                line(&[(12., 12.), (16., 16.)]);
-                f.stroke(&Path::circle(pt(7., 7.), 5.5), stroke);
-            }
-            Copy => {
-                line(&[(5., 12.), (3., 12.), (3., 2.), (12., 2.), (12., 4.)]);
-                line(&[(6., 6.), (15., 6.), (15., 16.), (6., 16.), (6., 6.)]);
-            }
-            Settings => {
-                line(&[(2., 5.), (16., 5.)]);
-                line(&[(2., 13.), (16., 13.)]);
-                for c in [pt(6., 5.), pt(12., 13.)] {
-                    f.fill(&Path::circle(c, 2.), SIDE);
-                    f.stroke(&Path::circle(c, 2.), stroke);
-                }
-            }
-            Folder => {
-                line(&[
-                    (2., 14.),
-                    (2., 4.),
-                    (7., 4.),
-                    (9., 6.),
-                    (15., 6.),
-                    (15., 8.),
-                ]);
-                line(&[(2., 14.), (4., 8.), (16.5, 8.), (14.5, 14.), (2., 14.)]);
-            }
-            Pin => {
-                line(&[
-                    (9., 2.),
-                    (16., 9.),
-                    (13., 9.),
-                    (10., 12.),
-                    (9., 15.),
-                    (3., 9.),
-                    (6., 8.),
-                    (9., 5.),
-                    (9., 2.),
-                ]);
-                line(&[(6., 12.), (2., 16.)]);
-            }
-            Chat => f.stroke(
-                &Path::new(|p| {
-                    p.move_to(pt(3., 15.5));
-                    p.line_to(pt(4., 12.5));
-                    p.bezier_curve_to(pt(-1., 7.), pt(4., 2.5), pt(9., 2.5));
-                    p.bezier_curve_to(pt(18., 2.5), pt(18., 14.5), pt(9., 14.5));
-                    p.line_to(pt(6.5, 14.));
-                    p.close();
-                }),
-                stroke,
-            ),
-            Import => {
-                line(&[(9., 2.), (9., 11.)]);
-                line(&[(5., 7.), (9., 11.), (13., 7.)]);
-                line(&[(2.5, 11.), (2.5, 15.), (15.5, 15.), (15.5, 11.)]);
-            }
-            Inspector => {
-                line(&[(2., 3.), (16., 3.), (16., 15.), (2., 15.), (2., 3.)]);
-                line(&[(11., 3.), (11., 15.)]);
-                line(&[(13.5, 6.), (13.5, 9.)]);
-            }
-            Split => {
-                line(&[(2., 3.), (16., 3.), (16., 15.), (2., 15.), (2., 3.)]);
-                line(&[(9., 3.), (9., 15.)]);
-            }
-            Inbox => {
-                line(&[
-                    (2., 10.),
-                    (5., 3.),
-                    (13., 3.),
-                    (16., 10.),
-                    (16., 15.),
-                    (2., 15.),
-                    (2., 10.),
-                ]);
-                line(&[
-                    (2., 10.),
-                    (6., 10.),
-                    (7., 12.),
-                    (11., 12.),
-                    (12., 10.),
-                    (16., 10.),
-                ]);
-            }
-            Logs => {
-                line(&[(2., 2.), (16., 2.), (16., 16.), (2., 16.), (2., 2.)]);
-                line(&[(5., 6.), (8., 9.), (5., 12.)]);
-                line(&[(10., 12.), (13., 12.)]);
-            }
-            Graph => {
-                line(&[(5., 5.), (13., 9.), (5., 13.)]);
-                for c in [pt(4., 4.), pt(14., 9.), pt(4., 14.)] {
-                    f.fill(&Path::circle(c, 2.2), RAIL);
-                    f.stroke(&Path::circle(c, 2.2), stroke);
-                }
+        let mut cache = state.0.borrow_mut();
+        let id = self.asset.id();
+        if let Some((key, previous, geometry)) = cache.as_ref() {
+            if *key == id && *previous == style && geometry.clip_bounds == bounds {
+                return vec![iced_tiny_skia::Geometry::Cache(geometry.clone())];
             }
         }
+        let geometry = self.asset.geometry(bounds, style);
+        *cache = Some((id, style, geometry.clone()));
+        vec![iced_tiny_skia::Geometry::Cache(geometry)]
     }
 }
 
-pub(super) fn icon(kind: Icon, color: Color) -> Ui<'static> {
-    surface_canvas(Glyph(kind, color), 18)
-}
 pub(super) fn tip<'a>(item: Ui<'a>, s: impl Into<String>) -> Ui<'a> {
     tooltip(item, text(s.into()).size(13), Position::FollowCursor)
         .gap(12)
@@ -280,17 +109,11 @@ pub(super) fn chooser<T: Clone + Eq + 'static>(
         .padding([7, 6])
         .into()
 }
-// Canvas circles have fractional damage bounds in Tiny Skia. A rounded
-// quad includes an antialiasing margin in the compositor's damage calculation.
 pub(super) fn more_button(label: &str, msg: Msg) -> Ui<'static> {
-    let dot = || container(iced::widget::Space::new(3, 3)).style(|_| surface(LABEL, 1.5));
-    let dots = container(row![dot(), dot(), dot()].spacing(2))
-        .width(18)
-        .height(18)
-        .padding(iced::Padding::default().left(3).top(7));
+    // Keep the dots inside the pixel-aligned inset of the 30px menu target.
     tip(
-        button(dots)
-            .padding(6)
+        button(vector(Icon::More.asset(), Some(LABEL), 16))
+            .padding(7)
             .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
             .on_press(msg)
             .into(),

@@ -198,6 +198,24 @@ impl RemoteControlHandle {
             .route("/api/v1/auth/status", get(auth::pair_status))
             .route("/", get(|| async { Html(include_str!("web/index.html")) }))
             .route(
+                "/favicon.svg",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "image/svg+xml")],
+                        include_str!("../../ui-iced/assets/app-icon.svg"),
+                    )
+                }),
+            )
+            .route(
+                "/icon-180.png",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "image/png")],
+                        include_bytes!("../../ui-iced/assets/app-icon-180.png").as_slice(),
+                    )
+                }),
+            )
+            .route(
                 "/app.css",
                 get(|| async {
                     (

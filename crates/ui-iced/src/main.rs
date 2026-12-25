@@ -9,6 +9,7 @@ mod composer;
 mod data;
 mod drafts;
 mod graph;
+mod icons;
 mod import;
 mod kb;
 mod limits;
@@ -45,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .scale_factor(|app| app.settings.scale())
         .subscription(App::subscription)
         .window(iced::window::Settings {
+            icon: icons::window_icon(),
             size: Size::new(1320., 840.),
             min_size: Some(Size::new(1060., 690.)),
             position: iced::window::Position::Centered,

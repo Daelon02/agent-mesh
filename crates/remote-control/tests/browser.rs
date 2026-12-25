@@ -217,6 +217,23 @@ async fn authorization_rotation_and_port_release() -> TestResult {
     let link = f.handle.issue_pairing_link(0).await?.0;
     let once = link.split_once("#ticket=").ok_or("missing ticket")?.1;
     assert!(link.starts_with(url) && !link.contains(&token));
+    for (path, mime, bytes) in [
+        (
+            "/favicon.svg",
+            "image/svg+xml",
+            include_bytes!("../../ui-iced/assets/app-icon.svg").as_slice(),
+        ),
+        (
+            "/icon-180.png",
+            "image/png",
+            include_bytes!("../../ui-iced/assets/app-icon-180.png").as_slice(),
+        ),
+    ] {
+        let icon = f.client.get(format!("{url}{path}")).send().await?;
+        assert_eq!(icon.status(), 200);
+        assert_eq!(icon.headers()["content-type"], mime);
+        assert_eq!(icon.bytes().await?.as_ref(), bytes);
+    }
     for path in ["/", "/app.js", "/app.css"] {
         let asset = f
             .client
@@ -225,7 +242,16 @@ async fn authorization_rotation_and_port_release() -> TestResult {
             .await?
             .error_for_status()?;
         assert_eq!(asset.headers()["cache-control"], "no-store");
+        if path == "/" {
+            assert!(asset.headers()["content-security-policy"]
+                .to_str()?
+                .contains("img-src 'self' blob:"));
+        }
         let body = asset.text().await?;
+        if path == "/" {
+            assert!(body.contains(r#"rel="icon" type="image/svg+xml" href="/favicon.svg""#));
+            assert!(body.contains(r#"href="/icon-180.png""#));
+        }
         assert!(!body.is_empty() && !body.contains(&token));
     }
     assert_eq!(

@@ -3403,3 +3403,30 @@ async fn knowledge_in_chat_graph_and_bilingual_editor() -> AppResult<()> {
     assert_eq!(e.list_knowledge_bases().await?[0].canvas_y, -13.);
     Ok(())
 }
+
+#[tokio::test]
+async fn svg_navigation_renders_every_screen_in_both_languages() -> AppResult<()> {
+    let (engine, mut selection) = fixture().await?;
+    selection.split = None;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    capture(&app, 1060, 690, "icons-empty")?;
+    app.feed.replace(Data::load(&engine, selection).await?);
+    app.selection = selection;
+    for (lang, suffix) in [(UiLanguage::English, "en"), (UiLanguage::Ukrainian, "uk")] {
+        app.settings.values.ui_language = lang;
+        for (tab, name) in [
+            (Tab::Chats, "chats"),
+            (Tab::Graph, "graph"),
+            (Tab::Inbox, "inbox"),
+            (Tab::Logs, "logs"),
+            (Tab::Knowledge, "knowledge"),
+            (Tab::Plugins, "plugins"),
+            (Tab::Settings, "settings"),
+        ] {
+            app.tab = tab;
+            capture(&app, 1200, 780, &format!("icons-{name}-{suffix}"))?;
+        }
+    }
+    Ok(())
+}

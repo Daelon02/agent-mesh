@@ -11,7 +11,9 @@ fn symbol(command: Command) -> Icon {
         Command::Open(Tab::Plugins) => Icon::Plugins,
         Command::Open(Tab::Knowledge) => Icon::Knowledge,
         Command::Open(Tab::Logs) => Icon::Logs,
-        Command::Open(Tab::Settings) | Command::Agent(_) | Command::Refresh => Icon::Settings,
+        Command::Open(Tab::Settings) => Icon::Settings,
+        Command::Agent(_) => Icon::Account,
+        Command::Refresh => Icon::Refresh,
         Command::Project(_) => Icon::Folder,
         Command::Split => Icon::Split,
     }

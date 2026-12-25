@@ -6,13 +6,13 @@ mod access;
 mod services;
 const SECTIONS: [(Section, &str, Icon); 8] = [
     (Section::General, "General & Input", Icon::Settings),
-    (Section::Appearance, "Appearance", Icon::Split),
-    (Section::Accounts, "Accounts & Models", Icon::Chat),
-    (Section::Api, "API Services", Icon::Graph),
-    (Section::Routing, "Routing & Permissions", Icon::Graph),
+    (Section::Appearance, "Appearance", Icon::Palette),
+    (Section::Accounts, "Accounts & Models", Icon::Account),
+    (Section::Api, "API Services", Icon::ApiKey),
+    (Section::Routing, "Routing & Permissions", Icon::Routing),
     (Section::Agents, "Agents & Projects", Icon::Folder),
-    (Section::Remote, "Remote Control", Icon::Inbox),
-    (Section::Storage, "Storage & Data", Icon::Logs),
+    (Section::Remote, "Remote Control", Icon::Remote),
+    (Section::Storage, "Storage & Data", Icon::Database),
 ];
 
 fn card<'a>(body: impl Into<Ui<'a>>) -> Ui<'a> {
