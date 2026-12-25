@@ -26,7 +26,7 @@ pub(super) fn overlay<'a>(lang: UiLanguage, menu: &'a Palette, base: impl Into<U
             lang.tr("Search commands, chats, agents and projects"),
             &menu.query
         )
-        .id(text_input::Id::new(palette::FIELD))
+        .id(iced::widget::Id::new(palette::FIELD))
         .on_input(|q| Msg::Palette(Input::Search(q)))
         .padding(8)
         .size(16)
@@ -110,9 +110,9 @@ pub(super) fn overlay<'a>(lang: UiLanguage, menu: &'a Palette, base: impl Into<U
     let popup = container(
         column![
             search,
-            iced::widget::horizontal_rule(8),
+            iced::widget::rule::horizontal(8),
             list,
-            iced::widget::horizontal_rule(10),
+            iced::widget::rule::horizontal(10),
             container(footer).padding([4, 10])
         ]
         .spacing(4),
@@ -121,7 +121,8 @@ pub(super) fn overlay<'a>(lang: UiLanguage, menu: &'a Palette, base: impl Into<U
     .padding(12)
     .style(|_| panel(PANEL));
     let close = mouse_area(
-        container(Space::new(Fill, Fill)).style(|_| surface(Color { a: 0.68, ..BG }, 0.)),
+        container(Space::new().width(Fill).height(Fill))
+            .style(|_| surface(Color { a: 0.68, ..BG }, 0.)),
     )
     .on_press(Msg::Palette(Input::Close))
     .on_right_press(Msg::Palette(Input::Close));

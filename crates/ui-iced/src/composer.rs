@@ -4,20 +4,20 @@ use iced::{
     widget::text_editor::{Binding, Content, KeyPress, Status},
 };
 
-pub fn editor_id(id: ChatId) -> iced::widget::container::Id {
-    iced::widget::container::Id::new(format!("editor-{id}"))
+pub fn editor_id(id: ChatId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("editor-{id}"))
 }
 
 pub const SEARCH: &str = "directory-search";
 
-// Content::text() appends a synthetic final newline. Keep only the user's edits.
+// Normalize line endings to LF for stored drafts and outgoing messages.
 pub fn prompt(content: &Content) -> String {
     let mut value = String::new();
     for (index, line) in content.lines().enumerate() {
         if index != 0 {
             value.push('\n');
         }
-        value.push_str(&line);
+        value.push_str(&line.text);
     }
     value
 }
@@ -103,7 +103,7 @@ pub fn destination(d: &Data, chat: ChatId, value: &str) -> AppResult<Option<Tran
 }
 
 pub fn binding(id: ChatId, shortcut: SendShortcut, key: KeyPress) -> Option<Binding<Msg>> {
-    if key.status != Status::Focused {
+    if !matches!(key.status, Status::Focused { .. }) {
         return None;
     }
     match key.key.as_ref() {
@@ -210,6 +210,8 @@ mod tests {
                 id,
                 shortcut,
                 KeyPress {
+                    physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Enter),
+                    modified_key: Key::Named(Named::Enter),
                     key: Key::Named(Named::Enter),
                     modifiers,
                     status,
@@ -225,19 +227,23 @@ mod tests {
             Modifiers::CTRL | Modifiers::SHIFT,
         ] {
             assert!(matches!(
-                key(SendShortcut::CtrlEnter, Status::Focused, mods),
+                key(
+                    SendShortcut::CtrlEnter,
+                    Status::Focused { is_hovered: false },
+                    mods
+                ),
                 Some(Binding::Enter)
             ));
         }
         assert!(
-            matches!(key(SendShortcut::CtrlEnter,Status::Focused,Modifiers::CTRL), Some(Binding::Custom(Msg::Send(chat))) if chat==id)
+            matches!(key(SendShortcut::CtrlEnter,Status::Focused { is_hovered: false },Modifiers::CTRL), Some(Binding::Custom(Msg::Send(chat))) if chat==id)
         );
         assert!(enter(Status::Active, Modifiers::empty()).is_none());
         assert!(
-            matches!(enter(Status::Focused,Modifiers::empty()), Some(Binding::Custom(Msg::Send(chat))) if chat==id)
+            matches!(enter(Status::Focused { is_hovered: false },Modifiers::empty()), Some(Binding::Custom(Msg::Send(chat))) if chat==id)
         );
         assert!(matches!(
-            enter(Status::Focused, Modifiers::SHIFT),
+            enter(Status::Focused { is_hovered: false }, Modifiers::SHIFT),
             Some(Binding::Enter)
         ));
         use iced::widget::text_editor::{Action, Edit};

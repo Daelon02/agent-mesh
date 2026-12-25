@@ -357,7 +357,7 @@ pub(super) fn mention_menu(
     chat: ChatId,
     input: &text_editor::Content,
 ) -> Option<Ui<'static>> {
-    let line = input.lines().next()?;
+    let line = input.lines().next()?.text;
     let filter = line.trim_start().strip_prefix('@')?.to_lowercase();
     if let Ok(Some((target, instruction))) = composer::mention(d, source, &line) {
         if !instruction.is_empty()

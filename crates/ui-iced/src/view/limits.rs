@@ -20,7 +20,7 @@ impl Limits {
                 None => MUTED,
             };
             let track = progress_bar(0.0..=1.0, percent.unwrap_or_default())
-                .height(3)
+                .girth(3)
                 .style(move |theme: &Theme| progress_bar::Style {
                     background: LINE.into(),
                     bar: if color == AMBER {
@@ -169,7 +169,7 @@ pub(super) fn summary(lang: UiLanguage, report: &Usage, source: Source) -> Ui<'s
             .align_y(Center),
         );
         if let Some(value) = limit.left.fraction() {
-            body = body.push(progress_bar(0.0..=1.0, value).height(5).style(
+            body = body.push(progress_bar(0.0..=1.0, value).girth(5).style(
                 move |theme: &Theme| {
                     progress_bar::Style {
                         background: LINE.into(),
@@ -213,7 +213,7 @@ pub(super) fn popup<'a>(
     source: Source,
     base: impl Into<Ui<'a>>,
 ) -> Ui<'a> {
-    let dismiss = iced::widget::mouse_area(iced::widget::Space::new(Fill, Fill))
+    let dismiss = iced::widget::mouse_area(iced::widget::Space::new().width(Fill).height(Fill))
         .on_press(Msg::Limits(Input::Close))
         .on_right_press(Msg::Limits(Input::Close));
     let mut body = column![row![
@@ -238,7 +238,7 @@ pub(super) fn popup<'a>(
     let Some(entry) = selected else {
         return base.into();
     };
-    body = body.push(tabs).push(iced::widget::horizontal_rule(1));
+    body = body.push(tabs).push(iced::widget::rule::horizontal(1));
     if source == Source::Codex {
         body = body.push(note(
             lang.tr("Uses the account signed in to Codex on this computer."),
@@ -272,7 +272,7 @@ pub(super) fn popup<'a>(
     if !entry.loading() {
         actions = actions.push(soft(lang.tr("Refresh"), Msg::Limits(Input::Refresh)));
     }
-    let menu = container(body.push(iced::widget::horizontal_rule(1)).push(actions))
+    let menu = container(body.push(iced::widget::rule::horizontal(1)).push(actions))
         .padding(14)
         .width(330)
         .style(|_| super::panel(PANEL));

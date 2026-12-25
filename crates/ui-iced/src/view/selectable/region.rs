@@ -37,23 +37,23 @@ struct ScrollFeed {
 }
 
 impl Operation for ScrollFeed {
-    fn container(&mut self, _: Option<&Id>, _: Rectangle, _: &mut dyn FnMut(&mut dyn Operation)) {}
+    fn traverse(&mut self, _: &mut dyn FnMut(&mut dyn Operation)) {}
 
     fn scrollable(
         &mut self,
-        state: &mut dyn Scrollable,
         _: Option<&Id>,
         bounds: Rectangle,
         content: Rectangle,
         translation: Vector,
+        state: &mut dyn Scrollable,
     ) {
         let max = (content.height - bounds.height).max(0.);
         let target = (translation.y + self.delta).clamp(0., max);
         if target != translation.y {
             // Iced measures the offset from the bottom, translation from the top.
             state.scroll_to(scrollable::AbsoluteOffset {
-                x: 0.,
-                y: max - target,
+                x: None,
+                y: Some(max - target),
             });
             self.moved = true;
             self.more = target > 0. && target < max;
@@ -95,34 +95,29 @@ pub(super) fn region(chat: ChatId, child: impl Into<Ui<'static>>) -> Ui<'static>
     })
 }
 
-// Scrollable reports its translation just before visiting its container.
+// Scrollable reports its translation just before visiting its children.
 // Restore the previous transform on return (tables/code scroll independently).
 struct Visit<F> {
     visit: F,
     index: usize,
     offset: Vector,
     clip: Option<Rectangle>,
-    pending: Option<Vector>,
+    pending: Option<(Vector, Rectangle)>,
 }
 
 impl<F: FnMut(usize, &mut State, Rectangle, Option<Rectangle>) + Send> Operation for Visit<F> {
     fn scrollable(
         &mut self,
-        _: &mut dyn Scrollable,
-        _: Option<&Id>,
-        _: Rectangle,
-        _: Rectangle,
-        translation: Vector,
-    ) {
-        self.pending = Some(translation);
-    }
-    fn container(
-        &mut self,
         _: Option<&Id>,
         bounds: Rectangle,
-        children: &mut dyn FnMut(&mut dyn Operation),
+        _: Rectangle,
+        translation: Vector,
+        _: &mut dyn Scrollable,
     ) {
-        let Some(delta) = self.pending.take() else {
+        self.pending = Some((translation, bounds));
+    }
+    fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation)) {
+        let Some((delta, bounds)) = self.pending.take() else {
             children(self);
             return;
         };
@@ -133,7 +128,7 @@ impl<F: FnMut(usize, &mut State, Rectangle, Option<Rectangle>) + Send> Operation
         self.offset = offset;
         self.clip = clip;
     }
-    fn custom(&mut self, state: &mut dyn Any, _: Option<&Id>) {
+    fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Any) {
         if let Some(state) = state.downcast_mut::<State>() {
             let bounds = state.bounds - self.offset;
             (self.visit)(self.index, state, bounds, self.clip);
@@ -143,7 +138,7 @@ impl<F: FnMut(usize, &mut State, Rectangle, Option<Rectangle>) + Send> Operation
 }
 
 struct Page<'a, 'b> {
-    child: &'a Ui<'static>,
+    child: &'a mut Ui<'static>,
     tree: &'a mut Tree,
     layout: Layout<'b>,
     renderer: &'a Renderer,
@@ -151,7 +146,7 @@ struct Page<'a, 'b> {
 
 impl Page<'_, '_> {
     fn visit(&mut self, visit: impl FnMut(usize, &mut State, Rectangle, Option<Rectangle>) + Send) {
-        self.child.as_widget().operate(
+        self.child.as_widget_mut().operate(
             self.tree,
             self.layout,
             self.renderer,
@@ -287,7 +282,7 @@ impl Page<'_, '_> {
         let elapsed = now.saturating_duration_since(previous).min(MAX_STEP);
         if elapsed < FRAME {
             anchor.last_frame = Some(previous);
-            shell.request_redraw(window::RedrawRequest::At(previous + FRAME));
+            shell.request_redraw_at(previous + FRAME);
             return;
         }
         let mut step = ScrollFeed {
@@ -296,14 +291,14 @@ impl Page<'_, '_> {
             more: false,
         };
         self.child
-            .as_widget()
+            .as_widget_mut()
             .operate(self.tree, self.layout, self.renderer, &mut step);
         if step.moved {
             self.drag(session, point);
         }
         if let Some(anchor) = session.anchor.as_mut().filter(|_| step.more) {
             anchor.last_frame = Some(now);
-            shell.request_redraw(window::RedrawRequest::At(now + FRAME));
+            shell.request_redraw_at(now + FRAME);
         }
     }
 
@@ -354,24 +349,24 @@ impl Widget<Msg, Theme, Renderer> for Region {
         self.child.as_widget().size()
     }
     fn layout(
-        &self,
+        &mut self,
         tree: &mut Tree,
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
         self.child
-            .as_widget()
+            .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits)
     }
     fn operate(
-        &self,
+        &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         self.child
-            .as_widget()
+            .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
     }
     fn mouse_interaction(
@@ -416,38 +411,45 @@ impl Widget<Msg, Theme, Renderer> for Region {
     fn overlay<'a>(
         &'a mut self,
         tree: &'a mut Tree,
-        layout: Layout<'_>,
+        layout: Layout<'a>,
         renderer: &Renderer,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Msg, Theme, Renderer>> {
-        self.child
-            .as_widget_mut()
-            .overlay(&mut tree.children[0], layout, renderer, translation)
+        self.child.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Msg>,
         viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         use mouse::{Button, Event as M};
         let session = tree.state.downcast_mut::<Session>();
         let mut page = Page {
-            child: &self.child,
+            child: &mut self.child,
             tree: &mut tree.children[0],
             layout,
             renderer,
         };
         match event {
             Event::Mouse(M::ButtonPressed(button)) => {
-                if page.press(session, cursor, button) {
-                    return event::Status::Captured;
+                shell.request_redraw();
+                if page.press(session, cursor, *button) {
+                    shell.capture_event();
+                    return;
                 }
             }
             Event::Mouse(M::CursorMoved { .. }) if session.anchor.is_some() => {
@@ -456,20 +458,23 @@ impl Widget<Msg, Theme, Renderer> for Region {
                     if let Some(anchor) = &mut session.anchor {
                         if scroll_speed(layout.bounds(), point) == 0. {
                             anchor.last_frame = None;
+                            shell.request_redraw();
                         } else {
                             let last = anchor.last_frame.get_or_insert_with(Instant::now);
-                            shell.request_redraw(window::RedrawRequest::At(*last + FRAME));
+                            shell.request_redraw_at(*last + FRAME);
                         }
                     }
                 }
-                return event::Status::Captured;
+                shell.capture_event();
+                return;
             }
             Event::Window(window::Event::RedrawRequested(now)) if session.anchor.is_some() => {
-                page.advance(session, cursor, now, shell);
+                page.advance(session, cursor, *now, shell);
             }
             Event::Mouse(M::ButtonReleased(Button::Left)) if session.anchor.is_some() => {
                 session.anchor = None;
-                return event::Status::Captured;
+                shell.capture_event();
+                return;
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 physical_key: Physical::Code(Code::KeyC),
@@ -479,7 +484,8 @@ impl Widget<Msg, Theme, Renderer> for Region {
                 let value = page.copy();
                 if !value.is_empty() {
                     clipboard.write(clipboard::Kind::Standard, value);
-                    return event::Status::Captured;
+                    shell.capture_event();
+                    return;
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -487,6 +493,7 @@ impl Widget<Msg, Theme, Renderer> for Region {
                 ..
             }) => {
                 page.clear();
+                shell.request_redraw();
                 session.anchor = None;
                 session.click = None;
             }
@@ -496,7 +503,7 @@ impl Widget<Msg, Theme, Renderer> for Region {
             _ => {}
         }
         let wheel = matches!(event, Event::Mouse(M::WheelScrolled { .. }));
-        let status = self.child.as_widget_mut().on_event(
+        self.child.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -507,9 +514,10 @@ impl Widget<Msg, Theme, Renderer> for Region {
             viewport,
         );
         if wheel && session.anchor.is_some() {
+            shell.request_redraw();
             if let Some(point) = cursor.position() {
                 Page {
-                    child: &self.child,
+                    child: &mut self.child,
                     tree: &mut tree.children[0],
                     layout,
                     renderer,
@@ -517,7 +525,6 @@ impl Widget<Msg, Theme, Renderer> for Region {
                 .drag(session, point);
             }
         }
-        status
     }
 }
 

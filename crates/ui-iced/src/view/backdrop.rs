@@ -31,21 +31,21 @@ impl Widget<Msg, Theme, Renderer> for Backdrop<'_> {
         self.0.as_widget().size()
     }
     fn layout(
-        &self,
+        &mut self,
         tree: &mut Tree,
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.0.as_widget().layout(tree, renderer, limits)
+        self.0.as_widget_mut().layout(tree, renderer, limits)
     }
     fn operate(
-        &self,
+        &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &Renderer,
         op: &mut dyn Operation,
     ) {
-        self.0.as_widget().operate(tree, layout, renderer, op);
+        self.0.as_widget_mut().operate(tree, layout, renderer, op);
     }
     fn draw(
         &self,

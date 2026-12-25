@@ -7,7 +7,7 @@ use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget,
 };
 use iced::widget::{scrollable, Column};
-use iced::{event::Status, keyboard, window, Event, Length, Rectangle, Renderer, Vector};
+use iced::{keyboard, window, Event, Length, Rectangle, Renderer, Vector};
 
 const THRESHOLD: f32 = 5.;
 const EDGE: f32 = 26.;
@@ -16,12 +16,15 @@ const LIST: &str = "chat-directory";
 pub(super) const OPTIONS_WIDTH: f32 = 30.;
 
 pub(crate) fn scroll_to_top() -> Task<Msg> {
-    scrollable::snap_to(scrollable::Id::new(LIST), scrollable::RelativeOffset::START)
+    iced::widget::operation::snap_to(
+        iced::widget::Id::new(LIST),
+        scrollable::RelativeOffset::START,
+    )
 }
 
 pub(crate) fn scroll(delta: f32) -> Task<Msg> {
-    scrollable::scroll_by(
-        scrollable::Id::new(LIST),
+    iced::widget::operation::scroll_by(
+        iced::widget::Id::new(LIST),
         scrollable::AbsoluteOffset { x: 0., y: delta },
     )
 }
@@ -120,7 +123,7 @@ impl Directory {
     }
     pub fn view(self) -> Ui<'static> {
         scrollable(Element::new(self))
-            .id(scrollable::Id::new(LIST))
+            .id(iced::widget::Id::new(LIST))
             .width(Fill)
             .height(Fill)
             .into()
@@ -159,7 +162,7 @@ impl Widget<Msg, Theme, Renderer> for Directory {
         self.content.size()
     }
     fn layout(
-        &self,
+        &mut self,
         tree: &mut Tree,
         renderer: &Renderer,
         limits: &layout::Limits,
@@ -167,7 +170,7 @@ impl Widget<Msg, Theme, Renderer> for Directory {
         self.content.layout(tree, renderer, limits)
     }
     fn operate(
-        &self,
+        &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &Renderer,
@@ -175,25 +178,26 @@ impl Widget<Msg, Theme, Renderer> for Directory {
     ) {
         self.content.operate(tree, layout, renderer, op);
     }
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Msg>,
         viewport: &Rectangle,
-    ) -> Status {
+    ) {
         let gesture = tree.state.downcast_mut::<Gesture>();
-        match (&event, &*gesture) {
+        match (event, &*gesture) {
             (Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), _) => {
                 *gesture = Gesture::Idle;
                 if let Some((row, b, p)) = self.hit(layout, cursor) {
                     if let Some(id) = row.source().filter(|_| p.x < b.x + b.width - OPTIONS_WIDTH) {
                         *gesture = Gesture::Pressed(id, p);
-                        return Status::Captured;
+                        shell.capture_event();
+                        return;
                     }
                 }
             }
@@ -203,9 +207,10 @@ impl Widget<Msg, Theme, Renderer> for Directory {
                     .is_none_or(|p| p.distance(*origin) >= THRESHOLD)
                 {
                     *gesture = Gesture::Moving(id.clone());
-                    shell.request_redraw(window::RedrawRequest::NextFrame);
+                    shell.request_redraw();
                 }
-                return Status::Captured;
+                shell.capture_event();
+                return;
             }
             (Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), state)
                 if !matches!(state, Gesture::Idle) =>
@@ -221,7 +226,9 @@ impl Widget<Msg, Theme, Renderer> for Directory {
                     }
                 }
                 *gesture = Gesture::Idle;
-                return Status::Captured;
+                shell.request_redraw();
+                shell.capture_event();
+                return;
             }
             (
                 Event::Mouse(mouse::Event::CursorLeft)
@@ -230,8 +237,9 @@ impl Widget<Msg, Theme, Renderer> for Directory {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
                 }),
-                _,
+                Gesture::Moving(_) | Gesture::Pressed(..),
             ) => {
+                shell.request_redraw();
                 *gesture = Gesture::Idle;
             }
             (Event::Window(window::Event::RedrawRequested(_)), Gesture::Moving(_)) => {
@@ -248,13 +256,13 @@ impl Widget<Msg, Theme, Renderer> for Directory {
                     };
                     if step != 0. {
                         shell.publish(Msg::ScrollChats(step));
-                        shell.request_redraw(window::RedrawRequest::NextFrame);
+                        shell.request_redraw();
                     }
                 }
             }
             _ => {}
         }
-        self.content.on_event(
+        self.content.update(
             tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         )
     }
@@ -351,13 +359,15 @@ impl Widget<Msg, Theme, Renderer> for Directory {
     fn overlay<'a>(
         &'a mut self,
         tree: &'a mut Tree,
-        layout: Layout<'_>,
+        layout: Layout<'a>,
         renderer: &Renderer,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Msg, Theme, Renderer>> {
         if matches!(tree.state.downcast_ref::<Gesture>(), Gesture::Moving(_)) {
             return None;
         }
-        self.content.overlay(tree, layout, renderer, translation)
+        self.content
+            .overlay(tree, layout, renderer, viewport, translation)
     }
 }

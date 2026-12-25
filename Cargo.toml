@@ -63,7 +63,7 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-fan
 base64 = "0.22"
 getrandom = "0.3"
 sha2 = "0.10"
-iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "tokio", "canvas", "fira-sans", "advanced", "image-without-codecs"] }
+iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "x11", "wayland", "tokio", "canvas", "fira-sans", "advanced", "image-without-codecs"] }
 orchestrator = { path = "crates/orchestrator" }
 telemetry = { path = "crates/telemetry" }
 async-trait = "0.1"

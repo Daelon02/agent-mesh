@@ -121,8 +121,8 @@ impl App {
                     card,
                     display: Display::Loading,
                 });
-                let window = window::get_oldest().then(move |id| match id {
-                    Some(id) => window::get_mode(id).then(move |mode| {
+                let window = window::oldest().then(move |id| match id {
+                    Some(id) => window::mode(id).then(move |mode| {
                         if mode == window::Mode::Windowed {
                             Task::done(Msg::Viewer(Input::Windowed(key, id)))
                         } else {
@@ -140,7 +140,7 @@ impl App {
             Input::Windowed(key, id) => {
                 if let Some(viewer) = self.viewer.as_mut().filter(|v| v.key == key) {
                     viewer.restore = Some(id);
-                    return window::change_mode(id, window::Mode::Fullscreen);
+                    return window::set_mode(id, window::Mode::Fullscreen);
                 }
             }
             Input::Loaded(key, result) => {
@@ -154,7 +154,7 @@ impl App {
             }
             Input::Close => {
                 if let Some(id) = self.viewer.take().and_then(|v| v.restore) {
-                    return window::change_mode(id, window::Mode::Windowed);
+                    return window::set_mode(id, window::Mode::Windowed);
                 }
             }
         }

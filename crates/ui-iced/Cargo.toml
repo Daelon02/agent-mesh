@@ -30,7 +30,7 @@ syntect.workspace = true
 two-face.workspace = true
 core-domain.workspace = true
 iced = { workspace = true, features = ["svg"] }
-iced_tiny_skia = { version = "0.13", default-features = false }
+iced_tiny_skia = { version = "0.14", default-features = false }
 resvg = { version = "0.42", default-features = false }
 orchestrator.workspace = true
 providers.workspace = true
@@ -44,6 +44,7 @@ uuid = { workspace = true, features = ["std", "v7"] }
 winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+iced_runtime = "0.14"
 ico = "0.6"
 axum.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls"] }
@@ -51,5 +52,5 @@ base64.workspace = true
 p256.workspace = true
 zip.workspace = true
 async-trait.workspace = true
-iced_widget = { version = "0.13", default-features = false }
+iced_widget = { version = "0.14", default-features = false }
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }

@@ -4,12 +4,12 @@ use super::*;
 use iced::advanced::{
     layout, mouse, overlay, renderer, widget::Tree, Clipboard, Layout, Shell, Widget,
 };
-use iced::{event, Event, Length, Rectangle, Renderer, Vector};
+use iced::{Event, Length, Rectangle, Renderer, Vector};
 
-const FONT_SIZE: u16 = 14;
+const FONT_SIZE: f32 = 14.;
 const PAD: f32 = 6.;
 const PLACEHOLDER: &str = "Select model";
-const HANDLE_SPACE: f32 = FONT_SIZE as f32 + 3. * PAD;
+const HANDLE_SPACE: f32 = FONT_SIZE + 3. * PAD;
 
 // The remaining header space can change before Windows resizes the window
 // for the new DPI. Keep the status dot and tooltip when the caption won't fit.
@@ -39,14 +39,14 @@ impl Widget<Msg, Theme, Renderer> for Caption {
         self.content.as_widget().size()
     }
     fn layout(
-        &self,
+        &mut self,
         tree: &mut Tree,
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
         let natural = self
             .content
-            .as_widget()
+            .as_widget_mut()
             .layout(tree, renderer, &layout::Limits::NONE);
         let width = natural.size().width.min(self.max_width);
         if width + self.reserve > limits.max().width {
@@ -88,6 +88,7 @@ pub(super) fn picker(
         .map_or(lang.tr(PLACEHOLDER), |c| &c.1)
         .to_owned();
     let list = pick_list(choices, current, move |choice| Msg::SetModel(id, choice.0))
+        .menu_style(super::menu_style)
         .placeholder(lang.tr(PLACEHOLDER))
         // Paint the measured, single-line label separately so long names cannot
         // wrap over the arrow or the composer in Split View.
@@ -126,20 +127,21 @@ impl Widget<Msg, Theme, Renderer> for ModelPicker {
         Size::new(Length::Shrink, Length::Shrink)
     }
     fn layout(
-        &self,
+        &mut self,
         tree: &mut Tree,
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let menu = self.list.as_widget().layout(
+        let menu = self.list.as_widget_mut().layout(
             &mut tree.children[0],
             renderer,
             &layout::Limits::NONE.max_width(480.),
         );
-        let label =
-            self.label
-                .as_widget()
-                .layout(&mut tree.children[1], renderer, &layout::Limits::NONE);
+        let label = self.label.as_widget_mut().layout(
+            &mut tree.children[1],
+            renderer,
+            &layout::Limits::NONE,
+        );
         let size = menu.size();
         let width = (label.size().width.ceil() + HANDLE_SPACE).min(limits.max().width);
         let offset = Point::new(width - size.width, 0.);
@@ -152,18 +154,18 @@ impl Widget<Msg, Theme, Renderer> for ModelPicker {
             ],
         )
     }
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Msg>,
         viewport: &Rectangle,
-    ) -> event::Status {
-        self.list.as_widget_mut().on_event(
+    ) {
+        self.list.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -228,14 +230,16 @@ impl Widget<Msg, Theme, Renderer> for ModelPicker {
     fn overlay<'a>(
         &'a mut self,
         tree: &'a mut Tree,
-        layout: Layout<'_>,
+        layout: Layout<'a>,
         renderer: &Renderer,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Msg, Theme, Renderer>> {
         self.list.as_widget_mut().overlay(
             &mut tree.children[0],
             layout.children().next()?,
             renderer,
+            viewport,
             translation,
         )
     }
@@ -258,14 +262,14 @@ mod tests {
                 .iter()
                 .map(|&name| Choice(Some(ModelId(name.into())), name.into()))
                 .collect();
-            let picker = picker(
+            let mut picker = picker(
                 UiLanguage::English,
                 id,
                 choices,
                 Some(&ModelId(selected.into())),
             );
             let mut tree = Tree::new(&picker);
-            let node = picker.as_widget().layout(
+            let node = picker.as_widget_mut().layout(
                 &mut tree,
                 &renderer,
                 &layout::Limits::NONE.max_width(226.),

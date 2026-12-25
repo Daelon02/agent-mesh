@@ -42,10 +42,10 @@ fn preset_button(preset: ThemePreset, name: &str, selected: bool) -> Ui<'static>
     let colors = palette(preset);
     let swatch = container(
         row![
-            container(Space::new(8, 27)).style(move |_| surface(colors.primary, 3.)),
+            container(Space::new().width(8).height(27)).style(move |_| surface(colors.primary, 3.)),
             column![
-                container(Space::new(28, 4)).style(|_| surface(TEXT, 2.)),
-                container(Space::new(19, 3)).style(|_| surface(MUTED, 1.5))
+                container(Space::new().width(28).height(4)).style(|_| surface(TEXT, 2.)),
+                container(Space::new().width(19).height(3)).style(|_| surface(MUTED, 1.5))
             ]
             .spacing(5)
         ]
@@ -136,7 +136,7 @@ impl App {
             .max_width(720)
             .width(Fill);
         let content = scrollable(container(page).padding([32, 26]).center_x(Fill))
-            .id(scrollable::Id::new("settings-body"))
+            .id(iced::widget::Id::new("settings-body"))
             .height(Fill);
         row![nav, container(content).width(Fill).height(Fill)]
             .height(Fill)
@@ -345,7 +345,7 @@ impl App {
             .spacing(6)]
             .spacing(10);
             for agent in grouped.remove(&ws.id).unwrap_or_default() {
-                project = project.push(iced::widget::horizontal_rule(1)).push(
+                project = project.push(iced::widget::rule::horizontal(1)).push(
                     row![
                         container(
                             column![

@@ -399,7 +399,7 @@ impl App {
                 body=body
                     .push(title(l.tr("Plugins & MCP"),18))
                     .push(note(l.tr("Select a card to configure access for agents and models.")))
-                    .push(iced::widget::horizontal_rule(1))
+                    .push(iced::widget::rule::horizontal(1))
                     .push(title(l.tr("Local import"),15))
                     .push(note(l.tr("Review available servers and skills. Credentials must be entered separately.")))
                     .push(soft(l.tr("Import Local Claude/Codex/Antigravity"),msg(I::Local)))
@@ -544,7 +544,7 @@ impl App {
         let c = &s.catalog;
         let data = &self.feed.data;
         let mut list = column![
-            iced::widget::horizontal_rule(1),
+            iced::widget::rule::horizontal(1),
             title(l.tr("Enabled for Agents / Models"), 15)
         ]
         .spacing(10);
@@ -594,7 +594,7 @@ impl App {
             let check = container(if enabled {
                 icon(Icon::Check, ACCENT)
             } else {
-                iced::widget::Space::new(18, 18).into()
+                iced::widget::Space::new().width(18).height(18).into()
             })
             .center(21)
             .style(|_| panel(BG));

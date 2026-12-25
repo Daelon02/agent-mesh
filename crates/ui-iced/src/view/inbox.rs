@@ -3,7 +3,7 @@ use iced::widget::{column, Space};
 use mission::{Filter, Outcome};
 
 pub(super) fn dot(color: Color) -> Ui<'static> {
-    container(Space::new(7, 7))
+    container(Space::new().width(7).height(7))
         .style(move |_| surface(color, 4.))
         .into()
 }
@@ -182,7 +182,8 @@ impl App {
                 ]
                 .spacing(6)
                 .align_y(Center);
-                let stripe = container(Space::new(3, Fill)).style(|_| surface(AMBER, 3.));
+                let stripe =
+                    container(Space::new().width(3).height(Fill)).style(|_| surface(AMBER, 3.));
                 cards = cards.push(
                     container(stack![
                         container(body.push(actions)).padding(padding),
