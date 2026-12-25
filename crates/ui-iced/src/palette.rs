@@ -1,5 +1,4 @@
 use super::*;
-use iced::widget::text_input;
 
 pub const FIELD: &str = "command-search";
 pub const WINDOW: usize = 10;
@@ -136,7 +135,7 @@ impl App {
             let mut menu = Palette::default();
             menu.refresh(&self.feed.data, self.settings.values.ui_language);
             self.palette = Some(menu);
-            return text_input::focus(text_input::Id::new(FIELD));
+            return iced::widget::operation::focus(iced::widget::Id::new(FIELD));
         }
         let Some(menu) = &mut self.palette else {
             return Task::none();

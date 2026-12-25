@@ -22,8 +22,8 @@ mod usage;
 use iced::{
     color,
     widget::{
-        button, canvas, column, container, horizontal_space, opaque, pick_list, row, scrollable,
-        stack, text, text_editor, text_input,
+        button, canvas, column, container, opaque, pick_list, row, scrollable,
+        space::horizontal as horizontal_space, stack, text, text_editor, text_input,
     },
     Alignment::Center,
     Border, Color, Element, Fill, Font, Theme,
@@ -59,6 +59,7 @@ pub fn palette(preset: ThemePreset) -> iced::theme::Palette {
         primary,
         text: TEXT,
         success: primary,
+        warning: AMBER,
         danger: RED,
     }
 }
@@ -70,6 +71,19 @@ fn tint(theme: &Theme, color: Color) -> Color {
         theme.palette().background
     } else {
         color
+    }
+}
+
+// A fractional one-pixel menu border is clipped on incremental Tiny Skia
+// repaints at non-integer display scales. Inset the hover fill by two pixels.
+fn menu_style(theme: &Theme) -> iced::widget::overlay::menu::Style {
+    iced::widget::overlay::menu::Style {
+        border: Border {
+            width: 2.,
+            color: LINE,
+            ..Border::default()
+        },
+        ..iced::widget::overlay::menu::default(theme)
     }
 }
 
@@ -234,7 +248,7 @@ fn message_body(body: Ui<'static>, user: bool, split: bool) -> Ui<'static> {
         .padding([10, 16])
         .style(|_| surface(PANEL, 21.));
     row![
-        iced::widget::Space::with_width(FillPortion(if split { 1 } else { 3 })),
+        iced::widget::Space::new().width(FillPortion(if split { 1 } else { 3 })),
         container(bubble).align_right(FillPortion(if split { 9 } else { 7 }))
     ]
     .width(Fill)
@@ -373,7 +387,7 @@ fn badge(label: impl Into<String>, color: Color) -> Ui<'static> {
 }
 fn title(s: impl Into<String>, size: u16) -> Ui<'static> {
     text(s.into())
-        .size(size)
+        .size(f32::from(size))
         .font(Font {
             weight: iced::font::Weight::Bold,
             ..Font::DEFAULT
@@ -397,7 +411,7 @@ fn field_style(theme: &Theme, state: text_input::Status) -> text_input::Style {
         border: Border {
             width: 1.,
             radius: 7.into(),
-            color: if state == text_input::Status::Focused {
+            color: if matches!(state, text_input::Status::Focused { .. }) {
                 theme.palette().primary
             } else {
                 LINE
@@ -436,6 +450,7 @@ fn pick<T: Clone + Eq + 'static>(
         .find(|c| Some(&c.0) == selected.as_ref())
         .cloned();
     pick_list(choices, value, move |c| on(c.0))
+        .menu_style(menu_style)
         .style(|theme: &Theme, status| pick_list::Style {
             background: if matches!(status, pick_list::Status::Active) {
                 PANEL
@@ -554,11 +569,12 @@ impl App {
         }
         if let Some(f) = &self.form {
             if let Dialog::Organize(_, anchor) | Dialog::GroupOptions(_, anchor) = f.dialog {
-                let dismiss = iced::widget::mouse_area(iced::widget::Space::new(Fill, Fill))
-                    .on_press(Msg::Close)
-                    .on_right_press(Msg::Close)
-                    .on_scroll(|_| Msg::Close)
-                    .interaction(iced::mouse::Interaction::Idle);
+                let dismiss =
+                    iced::widget::mouse_area(iced::widget::Space::new().width(Fill).height(Fill))
+                        .on_press(Msg::Close)
+                        .on_right_press(Msg::Close)
+                        .on_scroll(|_| Msg::Close)
+                        .interaction(iced::mouse::Interaction::Idle);
                 let menu = opaque(self.dialog(f));
                 let positioned = if anchor.y > 320. {
                     container(menu)
@@ -675,7 +691,7 @@ impl App {
                     .width(Fill);
                     choices = choices.push(
                         row![
-                            iced::widget::checkbox("", selected)
+                            iced::widget::checkbox(selected)
                                 .on_toggle(move |_| Msg::Import(Toggle(i)))
                                 .size(18)
                                 .spacing(0),
@@ -782,7 +798,7 @@ impl App {
                     15
                 ))
                 .padding([4, 9]),
-                iced::widget::horizontal_rule(8),
+                iced::widget::rule::horizontal(8),
                 item(pin, Msg::MoveGroup(key.clone(), to)),
                 item(
                     lang.tr("Rename"),
@@ -857,7 +873,7 @@ impl App {
                 30
             )))
             .padding([0, 9]),
-            iced::widget::horizontal_rule(9),
+            iced::widget::rule::horizontal(9),
             item(
                 if pref.pinned {
                     lang.tr("Unpin")
@@ -894,7 +910,7 @@ impl App {
         if let Some((error, true)) = &self.notice {
             menu = menu.push(text(lang.notice(error)).color(RED).size(13));
         }
-        menu = menu.push(iced::widget::horizontal_rule(8));
+        menu = menu.push(iced::widget::rule::horizontal(8));
         if self.draft_preview(id).is_some() {
             menu = menu.push(item(
                 lang.tr("Delete draft"),
@@ -1108,7 +1124,7 @@ impl App {
         }
         let mut panes = row![self.pane(d, agent, s.chat)].height(Fill);
         if let Some(c) = s.split.and_then(|id| d.chat(id)) {
-            panes = panes.push(iced::widget::vertical_rule(1)).push(self.pane(
+            panes = panes.push(iced::widget::rule::vertical(1)).push(self.pane(
                 d,
                 c.agent_id,
                 Some(c.id),
@@ -1148,7 +1164,7 @@ impl App {
         let split = d.selection.split.is_some();
         let mut layout = column![
             self.chat_header(d, a, chat),
-            iced::widget::horizontal_rule(1)
+            iced::widget::rule::horizontal(1)
         ];
         if let Some(banner) = self.login_banner(a, split) {
             layout = layout.push(banner);
@@ -1359,7 +1375,6 @@ impl App {
                     .style(|_, _| text_editor::Style {
                         background: Color::TRANSPARENT.into(),
                         border: Border::default(),
-                        icon: MUTED,
                         placeholder: MUTED,
                         value: TEXT,
                         selection: LINE,
@@ -1391,7 +1406,7 @@ impl App {
                         && !self.autosave.conflicts.contains_key(&id)
                         && !sending
                         && !loading
-                        && (has_files || input.lines().any(|line| !line.trim().is_empty())))
+                        && (has_files || input.lines().any(|line| !line.text.trim().is_empty())))
                     .then_some(Msg::Send(id)),
                 )
             }
@@ -1437,7 +1452,7 @@ impl App {
                         .size(12)
                         .color(MUTED),
                     )
-                    .push(iced::widget::Space::with_width(4));
+                    .push(iced::widget::Space::new().width(4));
             }
             let send = rail::tip(
                 send.into(),
@@ -1666,7 +1681,7 @@ impl App {
         }
         side = side
             .push(save)
-            .push(iced::widget::horizontal_rule(10))
+            .push(iced::widget::rule::horizontal(10))
             .push(section(lang.tr("Connections")));
         for edge in d.graph.edges.iter().filter(|e| g.visible(e.workspace_id)) {
             let (label, c) = graph::label(lang, edge.mode);
@@ -1751,6 +1766,7 @@ impl App {
                 pick_list([50, 100, 250, 500, 1000], Some(self.limit), move |n| {
                     Msg::Logs(file, n)
                 })
+                .menu_style(menu_style)
                 .text_size(14),
             )
             .push(action(lang.tr("Refresh"), Msg::Logs(self.file, self.limit)));
@@ -1776,4 +1792,73 @@ impl App {
         .spacing(16)
         .into()
     }
+}
+
+// Locate a menu anchor in window space, clipped by every parent scrollable.
+pub(super) fn visible_bounds(target: iced::widget::Id) -> Task<Option<iced::Rectangle>> {
+    use iced::{
+        advanced::widget::{
+            self,
+            operation::{Outcome, Scrollable},
+            Id, Operation,
+        },
+        Rectangle, Vector,
+    };
+    struct Locate {
+        target: Id,
+        offset: Vector,
+        clip: Option<Rectangle>,
+        scroll: Option<(Vector, Rectangle)>,
+        found: Option<Rectangle>,
+    }
+    impl Operation<Option<Rectangle>> for Locate {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            bounds: Rectangle,
+            _: Rectangle,
+            delta: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            self.scroll = Some((delta, bounds - self.offset));
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&self.target) {
+                let area = bounds - self.offset;
+                self.found = match self.clip {
+                    Some(clip) => clip.intersection(&area),
+                    None => Some(area),
+                };
+            }
+        }
+        fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation<Option<Rectangle>>)) {
+            if self.found.is_some() {
+                return;
+            }
+            let Some((delta, bounds)) = self.scroll.take() else {
+                children(self);
+                return;
+            };
+            let old = (self.offset, self.clip);
+            self.clip = match self.clip {
+                Some(clip) => clip.intersection(&bounds),
+                None => Some(bounds),
+            };
+            if self.clip.is_some() {
+                self.offset += delta;
+                children(self);
+            }
+            (self.offset, self.clip) = old;
+        }
+        fn finish(&self) -> Outcome<Option<Rectangle>> {
+            Outcome::Some(self.found)
+        }
+    }
+    widget::operate(Locate {
+        target,
+        offset: Vector::ZERO,
+        clip: None,
+        scroll: None,
+        found: None,
+    })
 }

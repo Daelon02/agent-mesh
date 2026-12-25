@@ -36,37 +36,41 @@ impl<P: canvas::Program<Msg>> Widget<Msg, Theme, Renderer> for Surface<P> {
         Size::new(self.side, self.side)
     }
 
-    fn layout(&self, _: &mut tree::Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(
+        &mut self,
+        _: &mut tree::Tree,
+        _: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
         layout::atomic(limits, self.side, self.side)
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut tree::Tree,
-        event: iced::Event,
+        event: &iced::Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _: &Renderer,
         _: &mut dyn Clipboard,
         shell: &mut Shell<'_, Msg>,
         _: &Rectangle,
-    ) -> event::Status {
-        let input = match event {
-            iced::Event::Mouse(e) => canvas::Event::Mouse(e),
-            iced::Event::Keyboard(e) => canvas::Event::Keyboard(e),
-            iced::Event::Touch(e) => canvas::Event::Touch(e),
-            iced::Event::Window(_) => return event::Status::Ignored,
-        };
-        let (status, message) = self.program.update(
+    ) {
+        if let Some(action) = self.program.update(
             tree.state.downcast_mut::<P::State>(),
-            input,
+            event,
             layout.bounds(),
             cursor,
-        );
-        if let Some(message) = message {
-            shell.publish(message);
+        ) {
+            let (message, redraw, status) = action.into_inner();
+            shell.request_redraw_at(redraw);
+            if let Some(message) = message {
+                shell.publish(message);
+            }
+            if status == event::Status::Captured {
+                shell.capture_event();
+            }
         }
-        status
     }
 
     fn mouse_interaction(

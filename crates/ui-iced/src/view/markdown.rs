@@ -424,8 +424,11 @@ fn table_view(table: &Table) -> Ui<'static> {
         let mut dividers = iced::widget::Row::new();
         for w in widths.iter().take(widths.len().saturating_sub(1)) {
             dividers = dividers
-                .push(iced::widget::Space::with_width(*w - 1.))
-                .push(container(iced::widget::Space::new(1, Fill)).style(|_| surface(LINE, 0.)));
+                .push(iced::widget::Space::new().width(*w - 1.))
+                .push(
+                    container(iced::widget::Space::new().width(1).height(Fill))
+                        .style(|_| surface(LINE, 0.)),
+                );
         }
         grid = grid.push(stack![
             container(iced::widget::row(cells)).style(move |_| surface(bg, 0.)),
@@ -439,7 +442,7 @@ fn render(lang: UiLanguage, blocks: &[Block]) -> Ui<'static> {
     let mut body = column![].spacing(9).width(Fill);
     for block in blocks {
         let item: Ui<'static> = match block {
-            Block::Rule => iced::widget::horizontal_rule(8).into(),
+            Block::Rule => iced::widget::rule::horizontal(8).into(),
             Block::Text(p) => paragraph(p, Join::Block),
             Block::Code {
                 language,
@@ -466,14 +469,15 @@ fn render(lang: UiLanguage, blocks: &[Block]) -> Ui<'static> {
                 let lines = horizontal(
                     container(selectable(highlighted, 14, Join::Block)).padding([10, 15]),
                 );
-                container(column![header, iced::widget::horizontal_rule(1), lines])
+                container(column![header, iced::widget::rule::horizontal(1), lines])
                     .style(|_| panel(PANEL))
                     .width(Fill)
                     .into()
             }
             Block::Quote(inner) => stack![
                 container(render(lang, inner)).padding(iced::Padding::ZERO.left(15)),
-                container(iced::widget::Space::new(3, Fill)).style(|_| surface(MUTED, 1.))
+                container(iced::widget::Space::new().width(3).height(Fill))
+                    .style(|_| surface(MUTED, 1.))
             ]
             .into(),
             Block::Table(table) => table_view(table),

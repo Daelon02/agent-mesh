@@ -126,10 +126,13 @@ impl App {
     /// resurrect a cleared or just-sent draft while the next save is pending.
     pub(super) fn draft_preview(&self, id: ChatId) -> Option<String> {
         if let Some(editor) = self.feed.editors.get(&id) {
-            return editor.lines().find_map(|line| excerpt(&line)).or_else(|| {
-                let first = self.attachments.drafts.get(&id)?.files.first()?;
-                excerpt(&first.preview.name)
-            });
+            return editor
+                .lines()
+                .find_map(|line| excerpt(&line.text))
+                .or_else(|| {
+                    let first = self.attachments.drafts.get(&id)?.files.first()?;
+                    excerpt(&first.preview.name)
+                });
         }
         self.feed
             .data

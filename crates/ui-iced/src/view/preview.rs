@@ -108,7 +108,7 @@ pub(super) fn overlay<'a>(
                 .shaping(text::Shaping::Advanced)
                 .wrapping(text::Wrapping::WordOrGlyph);
             scrollable(container(block).width(Fill).padding(22))
-                .id(scrollable::Id::new("artifact-body"))
+                .id(iced::widget::Id::new("artifact-body"))
                 .height(Fill)
                 .into()
         }
@@ -123,7 +123,8 @@ pub(super) fn overlay<'a>(
         .height(560)
         .style(|_| panel(PANEL));
     let dismiss = mouse_area(
-        container(Space::new(Fill, Fill)).style(|_| surface(Color { a: 0.74, ..BG }, 0.)),
+        container(Space::new().width(Fill).height(Fill))
+            .style(|_| surface(Color { a: 0.74, ..BG }, 0.)),
     )
     .on_press(Msg::Close);
     stack![

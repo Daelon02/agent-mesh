@@ -18,7 +18,7 @@ pub(super) fn vector(
     color: Option<Color>,
     size: u16,
 ) -> Ui<'static> {
-    surface_canvas(Glyph { asset, color }, size)
+    surface_canvas(Glyph { asset, color }, f32::from(size))
 }
 
 struct Glyph {
@@ -103,9 +103,10 @@ pub(super) fn chooser<T: Clone + Eq + 'static>(
         .cloned();
     pick_list(choices, value, move |c| on(c.0))
         .placeholder(placeholder)
+        .menu_style(super::menu_style)
         .style(chooser_style)
         .width(Fill)
-        .text_size(size)
+        .text_size(f32::from(size))
         .padding([7, 6])
         .into()
 }
@@ -122,7 +123,7 @@ pub(super) fn more_button(label: &str, msg: Msg) -> Ui<'static> {
 }
 
 fn options(lang: UiLanguage, id: ChatId, slot: &'static str) -> Ui<'static> {
-    let anchor = container::Id::new(format!("options-{slot}-{id}"));
+    let anchor = iced::widget::Id::from(format!("options-{slot}-{id}"));
     container(more_button(
         lang.tr("Chat options"),
         Msg::Options(id, anchor.clone()),
@@ -156,11 +157,11 @@ fn chat_row(
     };
     let mut label = row![].align_y(Center).spacing(9);
     if indent > 0 {
-        label = label.push(iced::widget::Space::with_width(indent));
+        label = label.push(iced::widget::Space::new().width(indent));
     }
     let line = |value: String, size: u16| {
         text(value)
-            .size(size)
+            .size(f32::from(size))
             .wrapping(iced::widget::text::Wrapping::None)
             .width(Fill)
             .shaping(iced::widget::text::Shaping::Advanced)
@@ -212,7 +213,7 @@ fn chat_row(
     let id = c.id;
     let mut entry = row![].align_y(Center);
     if selecting {
-        let check = iced::widget::checkbox("", app.nav.checked_drafts.contains(&id))
+        let check = iced::widget::checkbox(app.nav.checked_drafts.contains(&id))
             .size(16)
             .spacing(0)
             .on_toggle(move |value| Msg::CheckDraft(id, value));
@@ -373,7 +374,7 @@ impl App {
                 row![
                     text_input(lang.tr("Search chats, AI or model"), q)
                         .style(field_style)
-                        .id(text_input::Id::new(composer::SEARCH))
+                        .id(iced::widget::Id::new(composer::SEARCH))
                         .on_input(|s| Msg::SearchChats(Some(s)))
                         .padding(7)
                         .size(14),
@@ -530,7 +531,8 @@ impl App {
                         .on_press(Msg::Expand(group.key.clone(), !open))]
                     .align_y(Center);
                     if group.key != ChatGroup::Ungrouped {
-                        let anchor = container::Id::new(format!("project-options-{:?}", group.key));
+                        let anchor =
+                            iced::widget::Id::from(format!("project-options-{:?}", group.key));
                         header = header.push(
                             container(more_button(
                                 lang.tr("Project options"),
@@ -551,7 +553,7 @@ impl App {
                     }
                 }
                 if pinned {
-                    list = list.push(Row::Plain, iced::widget::Space::with_height(10));
+                    list = list.push(Row::Plain, iced::widget::Space::new().height(10));
                 }
             }
             if d.groups.is_empty() {
@@ -569,7 +571,7 @@ impl App {
                 .iter()
                 .map(|w| Choice(w.id, short(&w.name, 26)))
                 .collect();
-            footer = footer.push(iced::widget::horizontal_rule(6)).push(
+            footer = footer.push(iced::widget::rule::horizontal(6)).push(
                 row![
                     icon(Icon::Folder, DIM),
                     chooser(

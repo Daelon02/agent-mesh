@@ -205,12 +205,12 @@ pub(super) fn parse(s: &str) -> Expr {
 
 fn glyph(s: impl Into<String>, size: u16) -> Ui<'static> {
     text(s.into())
-        .size(size)
+        .size(f32::from(size))
         .shaping(text::Shaping::Advanced)
         .into()
 }
 fn bar() -> Ui<'static> {
-    container(Space::new(Fill, 1))
+    container(Space::new().width(Fill).height(1))
         .style(|_| surface(TEXT, 0.))
         .into()
 }
@@ -238,8 +238,10 @@ pub(super) fn render(expr: &Expr, size: u16) -> Ui<'static> {
         .into(),
         Expr::Script { base, sup, sub } => {
             let slot = |s: &Option<Box<Expr>>| {
-                s.as_ref()
-                    .map_or_else(|| Space::new(0, small).into(), |e| render(e, small))
+                s.as_ref().map_or_else(
+                    || Space::new().width(0).height(f32::from(small)).into(),
+                    |e| render(e, small),
+                )
             };
             row![render(base, size), column![slot(sup), slot(sub)]]
                 .align_y(Center)

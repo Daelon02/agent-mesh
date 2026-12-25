@@ -41,9 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = data::data_dir()?;
     let _logs = telemetry::init(&dir.join("logs"))?;
     tracing::info!("Starting Agent Mesh");
-    iced::application("Agent Mesh", App::update, App::view)
+    iced::application(move || App::boot(dir.clone()), App::update, App::view)
+        .title("Agent Mesh")
         .theme(|app: &App| view::theme(app.settings.values.theme_preset))
-        .scale_factor(|app| app.settings.scale())
+        .scale_factor(|app| app.settings.scale() as f32)
         .subscription(App::subscription)
         .window(iced::window::Settings {
             icon: icons::window_icon(),
@@ -54,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })
         .antialiasing(true)
-        .run_with(move || App::boot(dir))?;
+        .run()?;
     Ok(())
 }
 
@@ -94,8 +95,8 @@ enum Msg {
     Select(Selection),
     ChooseAgent(AgentId),
     ChooseChat(ChatId),
-    Options(ChatId, iced::widget::container::Id),
-    GroupOptions(ChatGroup, iced::widget::container::Id),
+    Options(ChatId, iced::widget::Id),
+    GroupOptions(ChatGroup, iced::widget::Id),
     MoveGroup(ChatGroup, Placement),
     DropChat(ChatId, ChatChange),
     ScrollChats(f32),
@@ -114,7 +115,7 @@ enum Msg {
     Edit(ChatId, iced::widget::text_editor::Action),
     ReadPaste(ChatId),
     Paste(ChatId, String),
-    AgentOptions(AgentId, iced::widget::container::Id),
+    AgentOptions(AgentId, iced::widget::Id),
     ShowAgent(AgentId, iced::Rectangle),
     ToggleSteps(MessageId),
     CopyCode(Arc<str>),
@@ -293,17 +294,7 @@ impl App {
         let Some(engine) = &self.engine else {
             return close;
         };
-        let events = Subscription::run_with_id(
-            "mesh-events",
-            iced::futures::stream::unfold(engine.subscribe(), |mut rx| async move {
-                let event = match rx.recv().await {
-                    Ok(event) => Some(event),
-                    Err(RecvError::Lagged(_)) => None,
-                    Err(RecvError::Closed) => return None,
-                };
-                Some((Msg::Event(event), rx))
-            }),
-        );
+        let events = iced::advanced::subscription::from_recipe(MeshEvents(engine.clone()));
         let events = Subscription::batch([events, close, self.autosave.subscription()]);
         let events = if self.remote_visible() && self.remote.running().is_some() {
             Subscription::batch([
@@ -810,9 +801,7 @@ impl App {
                     self.inspector = None;
                 }
                 self.nav.search.get_or_insert_with(String::new);
-                return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
-                    composer::SEARCH,
-                ));
+                return iced::widget::operation::focus(iced::widget::Id::new(composer::SEARCH));
             }
             Msg::SearchChats(None)
                 if self.nav.search.is_none() && self.nav.filter == ChatFilter::Drafts =>
@@ -845,7 +834,7 @@ impl App {
                 return view::drag::scroll_to_top();
             }
             Msg::AgentOptions(id, anchor) => {
-                return iced::widget::container::visible_bounds(anchor)
+                return view::visible_bounds(anchor)
                     .map(move |b| b.map_or(Msg::Close, |bounds| Msg::ShowAgent(id, bounds)));
             }
             Msg::ShowAgent(id, bounds) => self.agent_menu = Some((id, bounds)),
@@ -861,13 +850,13 @@ impl App {
                 return iced::clipboard::write(code.to_string());
             }
             Msg::Options(id, anchor) => {
-                return iced::widget::container::visible_bounds(anchor).map(move |bounds| {
+                return view::visible_bounds(anchor).map(move |bounds| {
                     bounds.map_or(Msg::Close, |b| Msg::Open(Dialog::Organize(id, b)))
                 });
             }
             Msg::ScrollChats(delta) => return view::drag::scroll(delta),
             Msg::GroupOptions(key, anchor) => {
-                return iced::widget::container::visible_bounds(anchor).map(move |b| {
+                return view::visible_bounds(anchor).map(move |b| {
                     b.map_or(Msg::Close, |bounds| {
                         Msg::Open(Dialog::GroupOptions(key.clone(), bounds))
                     })
@@ -990,7 +979,7 @@ impl App {
                     editor.perform(Action::Edit(Edit::Paste(Arc::new(format!("@{name} ")))));
                     use iced::advanced::widget::{operate, operation};
                     return operate(operation::scope(
-                        composer::editor_id(id).into(),
+                        composer::editor_id(id),
                         operation::focusable::focus_next(),
                     ));
                 }
@@ -1117,5 +1106,33 @@ impl App {
             }
         }
         Task::none()
+    }
+}
+
+// Keep one broadcast receiver alive across redraws. Creating a receiver
+// inside stream() also avoids subscribing for discarded recipes.
+struct MeshEvents(MeshOrchestrator);
+
+impl iced::advanced::subscription::Recipe for MeshEvents {
+    type Output = Msg;
+    fn hash(&self, state: &mut iced::advanced::subscription::Hasher) {
+        std::hash::Hash::hash(&std::any::TypeId::of::<Self>(), state);
+    }
+
+    fn stream(
+        self: Box<Self>,
+        _: iced::advanced::subscription::EventStream,
+    ) -> iced::futures::stream::BoxStream<'static, Msg> {
+        Box::pin(iced::futures::stream::unfold(
+            self.0.subscribe(),
+            |mut rx| async move {
+                let event = match rx.recv().await {
+                    Ok(event) => Some(event),
+                    Err(RecvError::Lagged(_)) => None,
+                    Err(RecvError::Closed) => return None,
+                };
+                Some((Msg::Event(event), rx))
+            },
+        ))
     }
 }

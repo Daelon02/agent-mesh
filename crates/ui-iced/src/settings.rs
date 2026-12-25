@@ -111,8 +111,8 @@ impl App {
                 if section == Section::Api {
                     return self.api_update(api::Input::Load);
                 }
-                return iced::widget::scrollable::snap_to(
-                    iced::widget::scrollable::Id::new("settings-body"),
+                return iced::widget::operation::snap_to(
+                    iced::widget::Id::new("settings-body"),
                     iced::widget::scrollable::RelativeOffset::START,
                 );
             }

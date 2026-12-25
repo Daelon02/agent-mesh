@@ -12,6 +12,7 @@ api-services.workspace = true
 attachment-codec.workspace = true
 async-trait.workspace = true
 sha2.workspace = true
+hex = "0.4"
 storage.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
 tokio-util.workspace = true

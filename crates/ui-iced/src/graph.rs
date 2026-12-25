@@ -2,7 +2,7 @@ use super::*;
 use crate::view::{agent_provider, short, status, ACCENT, AMBER, LINE, MUTED, PANEL, TEXT};
 use iced::{
     mouse,
-    widget::canvas::{self, event, Frame, Geometry, Path, Stroke, Text},
+    widget::canvas::{self, Frame, Geometry, Path, Stroke, Text},
     Color, Rectangle, Renderer, Theme, Vector,
 };
 
@@ -154,7 +154,7 @@ impl Camera {
         let world = self.world(anchor);
         let scale = (self.scale * factor).clamp(0.15, 2.6);
         let mut zoomed = Self { scale, ..self };
-        zoomed.pan = zoomed.pan + (anchor - zoomed.screen(world));
+        zoomed.pan += anchor - zoomed.screen(world);
         zoomed
     }
 }
@@ -443,12 +443,12 @@ impl canvas::Program<Msg> for Board<'_> {
     fn update(
         &self,
         state: &mut Gesture,
-        event: canvas::Event,
+        event: &canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> (event::Status, Option<Msg>) {
+    ) -> Option<canvas::Action<Msg>> {
         use mouse::Event::*;
-        let ignored = (event::Status::Ignored, None);
+        let ignored = None;
         let Some(p) = cursor.position_from(bounds.position()) else {
             if matches!(event, canvas::Event::Mouse(ButtonReleased(_))) {
                 *state = Gesture::Idle;
@@ -466,7 +466,7 @@ impl canvas::Program<Msg> for Board<'_> {
                 } else if let Some(id) = self.hit(cam, p) {
                     *state = Gesture::Drag(id, p, Vector::ZERO);
                 } else if let Some(id) = self.edge_at(cam, p) {
-                    return (event::Status::Captured, Some(Msg::EditEdge(Some(id))));
+                    return Some(canvas::Action::publish(Msg::EditEdge(Some(id))).and_capture());
                 } else {
                     *state = Gesture::Pan(p, cam);
                 }
@@ -512,14 +512,16 @@ impl canvas::Program<Msg> for Board<'_> {
             }
             canvas::Event::Mouse(WheelScrolled { delta }) if matches!(state, Gesture::Idle) => {
                 let amount = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Lines { y, .. } => *y,
                     mouse::ScrollDelta::Pixels { y, .. } => y / 50.,
                 };
                 Some(Msg::Camera(Some(cam.zoom(p, 1.15_f32.powf(amount)))))
             }
             _ => return ignored,
         };
-        (event::Status::Captured, msg)
+        Some(msg.map_or_else(canvas::Action::capture, |m| {
+            canvas::Action::publish(m).and_capture()
+        }))
     }
     fn mouse_interaction(
         &self,
@@ -665,8 +667,8 @@ impl canvas::Program<Msg> for Board<'_> {
                 position: if tall { mid - Vector::new(0., 8.) } else { mid },
                 color: c,
                 size: 12.into(),
-                horizontal_alignment: iced::alignment::Horizontal::Center,
-                vertical_alignment: iced::alignment::Vertical::Center,
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
                 ..Default::default()
             });
             if tall {
@@ -680,8 +682,8 @@ impl canvas::Program<Msg> for Board<'_> {
                     position: mid + Vector::new(0., 8.),
                     color: TEXT,
                     size: 11.into(),
-                    horizontal_alignment: iced::alignment::Horizontal::Center,
-                    vertical_alignment: iced::alignment::Vertical::Center,
+                    align_x: iced::alignment::Horizontal::Center.into(),
+                    align_y: iced::alignment::Vertical::Center,
                     ..Default::default()
                 });
             }

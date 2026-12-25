@@ -84,6 +84,7 @@ fn copy_event() -> iced::Event {
         key::{Code, Physical},
     };
     iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        repeat: false,
         key: keyboard::Key::Character("с".into()),
         modified_key: keyboard::Key::Character("С".into()),
         physical_key: Physical::Code(Code::KeyC),
@@ -226,7 +227,7 @@ fn check_scales(
     Ok(baseline)
 }
 
-fn snapshot(name: &str, scale: f64, mut frame: tiny_skia::Pixmap) -> AppResult<()> {
+fn snapshot(name: &str, scale: f32, mut frame: tiny_skia::Pixmap) -> AppResult<()> {
     if let Some(dir) = std::env::var_os("MESH_UI_SNAPSHOTS") {
         for px in frame.data_mut().as_chunks_mut::<4>().0 {
             px.swap(0, 2);
@@ -247,7 +248,7 @@ fn check_frame(
     app: &App,
     name: &str,
     points: &[(f32, f32)],
-    scale: f64,
+    scale: f32,
     click: Option<Point>,
 ) -> AppResult<Vec<String>> {
     let w = (1060. * scale).round() as u32;
@@ -313,22 +314,20 @@ fn check_frame(
         };
         previous = current.to_vec();
         seen.extend(labels(&mut renderer));
-        renderer.draw::<&str>(
+        renderer.draw(
             &mut pix.as_mut(),
             &mut mask,
             &viewport,
             &rects,
             theme.palette().background,
-            &[],
         );
         let mut full = pix.clone();
-        renderer.draw::<&str>(
+        renderer.draw(
             &mut full.as_mut(),
             &mut mask,
             &viewport,
             &[bounds],
             theme.palette().background,
-            &[],
         );
         let max = pix
             .data()
@@ -387,19 +386,18 @@ fn render_surface(
         },
         Cursor::Unavailable,
     );
-    renderer.draw::<&str>(
+    renderer.draw(
         &mut frame.as_mut(),
         &mut mask,
         viewport,
         &[Rectangle::with_size(viewport.logical_size())],
         theme.palette().background,
-        &[],
     );
     Ok(frame)
 }
 
 fn resize_sequence(app: &App, name: &str) -> AppResult<()> {
-    let steps = [1.5_f64, 1.75].into_iter().flat_map(|scale| {
+    let steps = [1.5_f32, 1.75].into_iter().flat_map(|scale| {
         let min_w = (1060. * scale).round() as u32;
         let min_h = (690. * scale).round() as u32;
         let wide = (1320. * scale) as u32;
@@ -431,7 +429,7 @@ fn monitor_sequence(app: &App, name: &str) -> AppResult<()> {
     let physical = |percent: u32| Size::new(1320 * percent / 100, 840 * percent / 100);
     let initial = (Viewport::with_physical_size(physical(100), 1.), None);
     let crossings = scales.windows(2).enumerate().flat_map(|(index, pair)| {
-        let scale = f64::from(pair[1]) / 100.;
+        let scale = pair[1] as f32 / 100.;
         let position = Point::new(if index % 2 == 0 { -1200. } else { 50. }, 40.);
         [
             (

@@ -1,5 +1,5 @@
 use super::*;
-use iced::widget::{column, tooltip, vertical_space, Space};
+use iced::widget::{column, space::vertical as vertical_space, tooltip, Space};
 
 const MENU_WIDTH: f32 = 240.;
 
@@ -26,7 +26,7 @@ fn nav(icon_kind: Icon, name: &str, selected: bool, action: Msg, count: usize) -
         .padding(0)
         .style(move |_, s| btn(bg, fg, s))
         .on_press(action);
-    let indicator = container(Space::new(3, 20)).style(move |theme: &Theme| {
+    let indicator = container(Space::new().width(3).height(20)).style(move |theme: &Theme| {
         surface(
             if selected {
                 theme.palette().primary
@@ -37,7 +37,7 @@ fn nav(icon_kind: Icon, name: &str, selected: bool, action: Msg, count: usize) -
         )
     });
     tooltip(
-        row![indicator, Space::with_width(4), item].align_y(Center),
+        row![indicator, Space::new().width(4), item].align_y(Center),
         text(name.to_owned()).size(13),
         tooltip::Position::Right,
     )
@@ -66,13 +66,14 @@ impl App {
             route(Icon::Knowledge, lang.tr("Knowledge"), Tab::Knowledge, 0),
             vertical_space(),
         ]
-        .push_maybe(self.remote.running().map(|_| {
+        .extend(self.remote.running().map(|_| {
             tooltip(
                 container(inbox::dot(ACCENT)).center_x(Fill),
                 text(lang.tr("Remote Control is running")).size(13),
                 tooltip::Position::Right,
             )
             .style(|_| panel(PANEL))
+            .into()
         }))
         .push(route(Icon::Logs, lang.tr("Logs"), Tab::Logs, 0))
         .push(route(
@@ -274,7 +275,7 @@ impl App {
             model
         );
         let pill = row![
-            container(Space::new(6, 6)).style(move |_| surface(color, 3.)),
+            container(Space::new().width(6).height(6)).style(move |_| surface(color, 3.)),
             model::caption(
                 short(&model_label, if split { 24 } else { 32 }),
                 split,
@@ -344,7 +345,7 @@ impl App {
                 lang.tr("Inspector"),
             ));
         }
-        let anchor = container::Id::new(format!("agent-menu-{id}-{second}"));
+        let anchor = iced::widget::Id::from(format!("agent-menu-{id}-{second}"));
         bar = bar.push(
             container(rail::more_button(
                 lang.tr("Agent menu"),
@@ -433,7 +434,7 @@ impl App {
         };
         let mut options = column![
             container(title(short(&agent.name, 23), 14)).padding([6, 10]),
-            iced::widget::horizontal_rule(8),
+            iced::widget::rule::horizontal(8),
             item(lang.tr("Refresh Models"), Action::Models(id)),
             item(lang.tr("Health"), Action::Health(id))
         ]
@@ -442,7 +443,7 @@ impl App {
             match agent.auth_mode.channel() {
                 AuthChannel::OAuth | AuthChannel::Subscription => {
                     options = options
-                        .push(iced::widget::horizontal_rule(8))
+                        .push(iced::widget::rule::horizontal(8))
                         .push(item(lang.tr("Login"), Action::Login(id)))
                         .push(item(lang.tr("Logout"), Action::Logout(id)))
                 }
@@ -456,7 +457,7 @@ impl App {
             .width(MENU_WIDTH)
             .padding(7)
             .style(|_| panel(PANEL));
-        let dismiss = iced::widget::mouse_area(Space::new(Fill, Fill))
+        let dismiss = iced::widget::mouse_area(Space::new().width(Fill).height(Fill))
             .on_press(Msg::Close)
             .on_right_press(Msg::Close)
             .on_scroll(|_| Msg::Close);

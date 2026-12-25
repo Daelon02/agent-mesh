@@ -4,7 +4,7 @@ mod screens;
 use super::*;
 use graph::{Board, Camera, Graph};
 use iced::Vector;
-use iced_widget::runtime::UserInterface;
+use iced_runtime::UserInterface;
 use orchestrator::{ApprovalDecision, PendingApproval};
 use providers::{AgentProvider, CancellationToken, ChatRequest, ProviderHealth, StreamOutput};
 use storage::{MeshRepository, SqliteRepository};
@@ -374,11 +374,11 @@ async fn canvas_click_opens_agent_and_only_release_writes_project_coordinates() 
         board
             .update(
                 &mut state,
-                canvas::Event::Mouse(event),
+                &canvas::Event::Mouse(event),
                 bounds,
                 Cursor::Available(p),
             )
-            .1
+            .and_then(|a| a.into_inner().0)
     };
     assert!(input(Event::ButtonPressed(Button::Left), start).is_none());
     assert!(matches!(
@@ -519,7 +519,7 @@ fn capture(app: &App, w: u32, h: u32, name: &str) -> AppResult<()> {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
     let mut ui = UserInterface::build(app.view(), size, Default::default(), &mut renderer);
     let theme = view::theme(app.settings.values.theme_preset);
-    let _interaction = ui.draw(
+    ui.draw(
         &mut renderer,
         &theme,
         &iced_widget::core::renderer::Style {
@@ -531,13 +531,12 @@ fn capture(app: &App, w: u32, h: u32, name: &str) -> AppResult<()> {
     let mut pix =
         tiny_skia::Pixmap::new(w, h).ok_or_else(|| AppError::Validation("pixmap".into()))?;
     let mut mask = tiny_skia::Mask::new(w, h).ok_or_else(|| AppError::Validation("mask".into()))?;
-    renderer.draw::<&str>(
+    renderer.draw(
         &mut pix.as_mut(),
         &mut mask,
         &Viewport::with_physical_size(Size::new(w, h), 1.),
         &[iced::Rectangle::with_size(size)],
         theme.palette().background,
-        &[],
     );
     // The software compositor uses BGRA. Ensure content is visible below the header.
     if let Some(dir) = std::env::var_os("MESH_UI_SNAPSHOTS").filter(|_| !name.is_empty()) {
@@ -893,7 +892,7 @@ fn gesture(app: &App, start: Point, end: Point) -> Vec<Msg> {
 
 async fn open_chat_menu(app: &mut App, button: Point, expected: ChatId) -> AppResult<()> {
     use iced::futures::StreamExt;
-    use iced_widget::runtime::{task::into_stream, Action as RuntimeAction};
+    use iced_runtime::{task::into_stream, Action as RuntimeAction};
     let menu = gesture(app, button, button);
     assert!(matches!(menu.as_slice(), [Msg::Options(id, _)] if *id == expected));
     let mut actions = into_stream(app.update(menu[0].clone()))
@@ -1151,13 +1150,12 @@ fn check_menu_paint(
         tiny_skia::Mask::new(width, height).ok_or_else(|| AppError::Validation("mask".into()))?;
     let mut reference = UserInterface::build(app.view(), size, Default::default(), &mut renderer);
     reference.draw(&mut renderer, &theme, &style, Cursor::Unavailable);
-    renderer.draw::<&str>(
+    renderer.draw(
         &mut pix.as_mut(),
         &mut mask,
         &viewport,
         &[Rectangle::with_size(size)],
         theme.palette().background,
-        &[],
     );
     let expected = pix.clone();
     let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
@@ -1169,13 +1167,12 @@ fn check_menu_paint(
         &mut Vec::new(),
     );
     ui.draw(&mut renderer, &theme, &style, pointer);
-    renderer.draw::<&str>(
+    renderer.draw(
         &mut pix.as_mut(),
         &mut mask,
         &viewport,
         &[Rectangle::with_size(size)],
         theme.palette().background,
-        &[],
     );
     let different = |frame: &tiny_skia::Pixmap| {
         frame
@@ -1187,13 +1184,12 @@ fn check_menu_paint(
     };
     let hover_changes = different(&pix);
     for _ in 0..12 {
-        renderer.draw::<&str>(
+        renderer.draw(
             &mut pix.as_mut(),
             &mut mask,
             &viewport,
             &[strip],
             theme.palette().background,
-            &[],
         );
     }
     let repaint_changes = different(&pix);
@@ -1247,7 +1243,7 @@ async fn open_menus_hide_tooltips_and_survive_partial_repaints() -> AppResult<()
 
 async fn result_of(task: Task<Msg>) -> AppResult<Msg> {
     use iced::futures::StreamExt;
-    use iced_widget::runtime::{task::into_stream, Action};
+    use iced_runtime::{task::into_stream, Action};
     let mut stream = into_stream(task).ok_or_else(|| AppError::NotFound("task".into()))?;
     match stream.next().await {
         Some(Action::Output(msg)) => Ok(msg),
@@ -1382,7 +1378,7 @@ async fn attachments_picker_and_paste_are_scoped_to_composer() -> AppResult<()> 
 async fn verify_viewer(app: &mut App, target: viewer::Target) -> AppResult<()> {
     use iced::futures::StreamExt;
     use iced::window::Mode;
-    use iced_widget::runtime::{task::into_stream, window::Action as Window, Action as Runtime};
+    use iced_runtime::{task::into_stream, window::Action as Window, Action as Runtime};
     let id = iced::window::Id::unique();
     let task = app.update(Msg::Viewer(viewer::Input::Open(target)));
     let mut requests = into_stream(task).ok_or_else(|| AppError::NotFound("viewer".into()))?;
@@ -1399,7 +1395,7 @@ async fn verify_viewer(app: &mut App, target: viewer::Target) -> AppResult<()> {
                 if let Some(mut effects) = into_stream(app.update(msg)) {
                     fullscreen = matches!(
                         effects.next().await,
-                        Some(Runtime::Window(Window::ChangeMode(_, Mode::Fullscreen)))
+                        Some(Runtime::Window(Window::SetMode(_, Mode::Fullscreen)))
                     );
                 }
             }
@@ -1443,13 +1439,12 @@ async fn verify_viewer(app: &mut App, target: viewer::Target) -> AppResult<()> {
             .ok_or_else(|| AppError::Validation("pixels".into()))?;
         let mut mask =
             tiny_skia::Mask::new(1060, 690).ok_or_else(|| AppError::Validation("mask".into()))?;
-        renderer.draw::<&str>(
+        renderer.draw(
             &mut pix.as_mut(),
             &mut mask,
             &iced_widget::graphics::Viewport::with_physical_size(Size::new(1060, 690), 1.),
             &[iced::Rectangle::with_size(size)],
             theme.palette().background,
-            &[],
         );
         Ok(pix.pixels().iter().filter(|p| p.green() == 160).count())
     };
@@ -1461,7 +1456,7 @@ async fn verify_viewer(app: &mut App, target: viewer::Target) -> AppResult<()> {
         .ok_or_else(|| AppError::NotFound("restore".into()))?;
     assert!(matches!(
         close.next().await,
-        Some(Runtime::Window(Window::ChangeMode(_, Mode::Windowed)))
+        Some(Runtime::Window(Window::SetMode(_, Mode::Windowed)))
     ));
     assert!(app.viewer.is_none());
     Ok(())
@@ -1609,7 +1604,7 @@ async fn completed_replies_refresh_offscreen_quotas_and_coalesce_pending_reads()
 #[tokio::test]
 async fn old_image_falls_back_to_preview_and_cannot_reopen_after_esc() -> AppResult<()> {
     use iced::futures::StreamExt;
-    use iced_widget::runtime::{task::into_stream, Action as Runtime};
+    use iced_runtime::{task::into_stream, Action as Runtime};
     let (e, s) = fixture().await?;
     let (mut app, _) = App::boot(std::env::temp_dir());
     app.engine = Some(e.clone());
@@ -1790,7 +1785,7 @@ async fn graphite_shell_renders_markdown_activity_and_two_independent_editors() 
 #[tokio::test]
 async fn code_copy_writes_only_the_clicked_block_to_the_clipboard_task() -> AppResult<()> {
     use iced::futures::StreamExt;
-    use iced_widget::runtime::{clipboard, task::into_stream, Action as Runtime};
+    use iced_runtime::{clipboard, task::into_stream, Action as Runtime};
     let (e, mut s) = fixture().await?;
     s.split = None;
     let (mut app, _) = App::boot(std::env::temp_dir());
@@ -1821,6 +1816,7 @@ async fn code_copy_writes_only_the_clicked_block_to_the_clipboard_task() -> AppR
 fn keystroke(key: iced::keyboard::Key, code: iced::keyboard::key::Code, ctrl: bool) -> iced::Event {
     use iced::keyboard::{self, Modifiers};
     iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        repeat: false,
         modified_key: key.clone(),
         key,
         physical_key: keyboard::key::Physical::Code(code),

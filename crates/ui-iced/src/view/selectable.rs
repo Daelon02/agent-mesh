@@ -7,7 +7,6 @@ use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget,
 };
 use iced::{
-    event,
     keyboard::{
         self,
         key::{Code, Named, Physical},
@@ -217,7 +216,7 @@ impl Widget<Msg, Theme, Renderer> for SelectableRichText {
         tree.diff_children(self.formula.as_slice());
     }
     fn layout(
-        &self,
+        &mut self,
         tree: &mut Tree,
         renderer: &Renderer,
         limits: &layout::Limits,
@@ -238,9 +237,9 @@ impl Widget<Msg, Theme, Renderer> for SelectableRichText {
             });
             state.source = Some(Arc::clone(&self.content));
         }
-        if let Some(formula) = &self.formula {
+        if let Some(formula) = &mut self.formula {
             return formula
-                .as_widget()
+                .as_widget_mut()
                 .layout(&mut tree.children[0], renderer, limits);
         }
         let width = limits.max().width;
@@ -263,8 +262,8 @@ impl Widget<Msg, Theme, Renderer> for SelectableRichText {
                 size: self.size.into(),
                 line_height: shaping::LineHeight::Relative(1.5),
                 font: Font::DEFAULT,
-                horizontal_alignment: iced::alignment::Horizontal::Left,
-                vertical_alignment: iced::alignment::Vertical::Top,
+                align_x: iced::alignment::Horizontal::Left.into(),
+                align_y: iced::alignment::Vertical::Top,
                 shaping: shaping::Shaping::Advanced,
                 wrapping: shaping::Wrapping::WordOrGlyph,
             });
@@ -293,7 +292,7 @@ impl Widget<Msg, Theme, Renderer> for SelectableRichText {
         }
     }
     fn operate(
-        &self,
+        &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         _: &Renderer,
@@ -303,7 +302,7 @@ impl Widget<Msg, Theme, Renderer> for SelectableRichText {
         state.bounds = layout.bounds();
         state.join = self.join;
         state.atomic = self.formula.is_some();
-        op.custom(state, None);
+        op.custom(None, layout.bounds(), state);
     }
     fn draw(
         &self,
@@ -418,7 +417,7 @@ mod tests {
     }
     #[test]
     fn physical_copy_from_second_line_and_escape() {
-        use iced_widget::runtime::UserInterface;
+        use iced_runtime::UserInterface;
         let rich = Rich::plain("Перший рядок\nї👩‍💻e\u{301}");
         let mut renderer = Renderer::new(Font::DEFAULT, 16.into());
         let mut ui = UserInterface::build(
@@ -442,6 +441,7 @@ mod tests {
         };
         let key = |key: keyboard::Key, code| {
             Event::Keyboard(keyboard::Event::KeyPressed {
+                repeat: false,
                 modified_key: key.clone(),
                 key,
                 physical_key: Physical::Code(code),
@@ -481,7 +481,7 @@ mod tests {
     }
     #[test]
     fn scroll_drag_in_split_view_copies_hidden_rows_once_and_clears_on_other_pane_click() {
-        use iced_widget::runtime::UserInterface;
+        use iced_runtime::UserInterface;
         use mouse::{Button, Event as M, ScrollDelta};
         let rows: Vec<_> = (0..12).map(|i| format!("Рядок {i}")).collect();
         let sheet = iced::widget::column(
@@ -507,6 +507,7 @@ mod tests {
         let start = Point::new(1., 10.);
         let end = Point::new(155., 60.);
         let copy = Event::Keyboard(keyboard::Event::KeyPressed {
+            repeat: false,
             modified_key: keyboard::Key::Character("c".into()),
             key: keyboard::Key::Character("c".into()),
             physical_key: Physical::Code(Code::KeyC),
@@ -548,7 +549,7 @@ mod tests {
     #[test]
     fn stationary_drag_scrolls_both_ways_and_stops_scheduling_frames() -> AppResult<()> {
         use iced::window::{Event::RedrawRequested, RedrawRequest};
-        use iced_widget::runtime::{user_interface, UserInterface};
+        use iced_runtime::{user_interface, UserInterface};
         use mouse::{Button, Event as M};
         let rows: Vec<_> = (0..12).map(|i| format!("Рядок {i}")).collect();
         let sheet = iced::widget::column(
@@ -575,7 +576,8 @@ mod tests {
             );
             match state {
                 user_interface::State::Updated {
-                    redraw_request: Some(RedrawRequest::At(when)),
+                    redraw_request: RedrawRequest::At(when),
+                    ..
                 } => Some(when),
                 _ => None,
             }
@@ -587,6 +589,7 @@ mod tests {
         let release = Event::Mouse(M::ButtonReleased(Button::Left));
         let moved = |position| Event::Mouse(M::CursorMoved { position });
         let copy = Event::Keyboard(keyboard::Event::KeyPressed {
+            repeat: false,
             modified_key: keyboard::Key::Character("с".into()),
             key: keyboard::Key::Character("с".into()),
             physical_key: Physical::Code(Code::KeyC),

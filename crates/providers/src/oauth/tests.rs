@@ -228,9 +228,7 @@ async fn first_start_creates_a_non_destructive_template() -> TestResult {
 async fn browser_registration_verifies_identity_before_confirming_login() -> TestResult {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-    use rsa::{
-        pkcs1::EncodeRsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts, RsaPrivateKey,
-    };
+    use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts, Generate, PrivateKey};
     let f = Fixture::new(OpenAiResponses).await?;
     let path = config::create_template(f.root.path().join("defaults.json")).await?;
     let mut cfg = config::load(&path, ProviderKind::ChatGpt, f.store.clone()).await?;
@@ -241,10 +239,10 @@ async fn browser_registration_verifies_identity_before_confirming_login() -> Tes
     cfg.extra_auth_params
         .insert("resource".into(), cfg.api_base_url.clone());
     tokio::fs::write(&f.provider.flow.path, json!({"ChatGpt":cfg}).to_string()).await?;
-    let key = RsaPrivateKey::new(&mut OsRng, 2048)?;
+    let key = PrivateKey::try_generate()?;
     let jwks = json!({"keys":[{"kty":"RSA","kid":"test","alg":"RS256",
-        "n":URL_SAFE_NO_PAD.encode(key.n().to_bytes_be()),
-        "e":URL_SAFE_NO_PAD.encode(key.e().to_bytes_be())}]});
+        "n":URL_SAFE_NO_PAD.encode(key.n().to_be_bytes_trimmed_vartime()),
+        "e":URL_SAFE_NO_PAD.encode(key.e().to_be_bytes_trimmed_vartime())}]});
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("test".into());
     let signing = EncodingKey::from_rsa_der(key.to_pkcs1_der()?.as_bytes());

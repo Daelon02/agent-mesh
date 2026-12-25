@@ -256,8 +256,8 @@ impl App {
                 if let Some(p) = &mut self.artifact {
                     use iced::widget::scrollable;
                     p.page = page;
-                    return scrollable::snap_to(
-                        scrollable::Id::new("artifact-body"),
+                    return iced::widget::operation::snap_to(
+                        iced::widget::Id::new("artifact-body"),
                         scrollable::RelativeOffset::START,
                     );
                 }
