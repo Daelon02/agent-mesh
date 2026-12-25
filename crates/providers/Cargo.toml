@@ -43,4 +43,4 @@ tar.workspace = true
 [dev-dependencies]
 flate2.workspace = true
 tar.workspace = true
-rsa = { version = "0.10", default-features = false, features = ["std"] }
+rsa = { version = "0.10", default-features = false, features = ["std", "getrandom"] }
