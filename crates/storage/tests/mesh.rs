@@ -589,15 +589,16 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
     )
     .await
     .map_err(sql_err)?;
+    let migrations = sqlx::migrate!("../../migrations");
     legacy
-        .ensure_migrations_table()
+        .ensure_migrations_table(&migrations.table_name)
         .await
         .map_err(migration_err)?;
-    for script in sqlx::migrate!("../../migrations")
-        .iter()
-        .filter(|m| m.version <= 11)
-    {
-        legacy.apply(script).await.map_err(migration_err)?;
+    for script in migrations.iter().filter(|m| m.version <= 11) {
+        legacy
+            .apply(&migrations.table_name, script)
+            .await
+            .map_err(migration_err)?;
     }
     let checksum = sqlx::query_scalar::<_, Vec<u8>>(
         "SELECT checksum FROM _sqlx_migrations WHERE version = 9 AND description = 'chat forks'",

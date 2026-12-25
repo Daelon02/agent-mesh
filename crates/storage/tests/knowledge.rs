@@ -19,8 +19,11 @@ async fn preview_receipts_upgrade_without_changing_checksum() -> AppResult<()> {
     .await
     .map_err(db)?;
     let err = |e: sqlx::migrate::MigrateError| AppError::Storage(e.to_string());
-    conn.ensure_migrations_table().await.map_err(err)?;
-    for script in sqlx::migrate!("../../migrations")
+    let migrations = sqlx::migrate!("../../migrations");
+    conn.ensure_migrations_table(&migrations.table_name)
+        .await
+        .map_err(err)?;
+    for script in migrations
         .iter()
         .filter(|s| s.version <= 14 || s.version == 16)
     {
@@ -28,7 +31,9 @@ async fn preview_receipts_upgrade_without_changing_checksum() -> AppResult<()> {
         if old.version == 16 {
             old.version = 15;
         }
-        conn.apply(&old).await.map_err(err)?;
+        conn.apply(&migrations.table_name, &old)
+            .await
+            .map_err(err)?;
     }
     sqlx::query("INSERT INTO api_usage VALUES('msg','profile',80,20,0,1234,1,1,1)")
         .execute(&mut conn)
