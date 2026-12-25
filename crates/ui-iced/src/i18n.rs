@@ -349,7 +349,7 @@ impl Translate for UiLanguage {
             "Draft text and unsent attachments will be permanently deleted. Chat history will be kept." => "Текст чернеток і ненадіслані вкладення буде видалено без можливості відновлення. Історія чатів збережеться.",
             "Draft" => "Чернетка",
             "Drafts" => "Чернетки",
-            "Drag to pan  ·  Scroll to zoom" => "Перетягуйте полотно · Масштабуйте коліщатком",
+            "Drag to pan  ·  Scroll to zoom" => "Тягніть мишею · Зум коліщатком",
             "Drop files here to attach" => "Перетягніть сюди файли",
             "Each reply waits in Inbox until you approve or reject it." => "Кожна відповідь очікує у «Вхідних» на ваше погодження або відхилення.",
             "Edit agent" => "Редагувати агента",
