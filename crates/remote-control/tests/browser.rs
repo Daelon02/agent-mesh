@@ -64,6 +64,7 @@ impl AgentProvider for Mock {
             .map_err(|_| AppError::Cancelled)?;
         }
         Ok(StreamOutput {
+            api_usage: None,
             full_text: if req.images.len() == 1
                 && req.images[0].media_type == "image/png"
                 && req.prompt.contains("тест документа")

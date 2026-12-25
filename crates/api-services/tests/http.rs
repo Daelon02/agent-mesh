@@ -191,6 +191,28 @@ async fn handle(
             tool
         }
     };
+    let mut events = events;
+    match m.vendor {
+        ApiVendor::OpenAi => {
+            for event in &mut events {
+                if event["type"] == "response.completed" {
+                    event["response"]["usage"] = json!({"input_tokens":100,"input_tokens_details":{"cached_tokens":20},"output_tokens":10});
+                }
+            }
+        }
+        ApiVendor::Gemini => {
+            for event in &mut events {
+                event["usageMetadata"] = json!({"promptTokenCount":100,"cachedContentTokenCount":20,"candidatesTokenCount":7,"thoughtsTokenCount":3});
+            }
+        }
+        ApiVendor::Anthropic => {
+            events.insert(0,json!({"type":"message_start","message":{"usage":{"input_tokens":80,"cache_read_input_tokens":20,"output_tokens":1}}}));
+            events.insert(
+                events.len() - 1,
+                json!({"type":"message_delta","usage":{"output_tokens":10}}),
+            );
+        }
+    }
     let stream = events
         .iter()
         .map(|v| format!("data: {v}\r\n\r\n"))
@@ -256,6 +278,14 @@ async fn exercise(vendor: ApiVendor) -> AppResult<()> {
     let output = provider.stream_reply(req, CancellationToken::new()).await?;
     assert_eq!(lookup.0.load(Ordering::SeqCst), 1);
     assert_eq!(output.full_text, "ok");
+    let usage = output
+        .api_usage
+        .ok_or_else(|| AppError::NotFound("receipt".into()))?;
+    assert_eq!((usage.requests, usage.reported, usage.priced), (2, 2, 0));
+    assert_eq!(
+        (usage.input_tokens, usage.cached_tokens, usage.output_tokens),
+        (200, 40, 20)
+    );
     assert!(matches!(rx.recv().await,Some(StreamChunk::Delta{text}) if text=="ok"));
     assert!(matches!(rx.recv().await,Some(StreamChunk::Done{full_text}) if full_text=="ok"));
     assert!(matches!(

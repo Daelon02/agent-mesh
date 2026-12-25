@@ -81,3 +81,43 @@ fn sensitive(s: &str) -> bool {
         || s.split(['/', ' ', ':', '='])
             .any(|part| part.to_ascii_lowercase().starts_with("sk-"))
 }
+
+/// All provider requests behind one committed reply, or their sum for a profile.
+/// Input includes cache reads and writes. Unknown counts and prices are tracked
+/// separately so an unmetered request is never displayed as free.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApiUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_nanos: u64,
+    pub requests: u64,
+    pub reported: u64,
+    pub priced: u64,
+}
+impl ApiUsage {
+    pub fn unreported() -> Self {
+        Self {
+            requests: 1,
+            ..Self::default()
+        }
+    }
+    pub fn total_tokens(self) -> u64 {
+        self.input_tokens + self.output_tokens
+    }
+    pub fn add_round(&mut self, round: Self) {
+        self.input_tokens += round.input_tokens;
+        self.output_tokens += round.output_tokens;
+        self.cached_tokens += round.cached_tokens;
+        self.cost_nanos += round.cost_nanos;
+        self.requests += round.requests;
+        self.reported += round.reported;
+        self.priced += round.priced;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApiSpending {
+    pub replies: u64,
+    pub usage: ApiUsage,
+}

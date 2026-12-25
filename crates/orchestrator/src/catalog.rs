@@ -672,7 +672,7 @@ impl MeshOrchestrator {
         for run in state.active.values() {
             states.insert(run.agent, RunState::Streaming);
         }
-        let nodes = agents
+        let nodes: Vec<_> = agents
             .into_iter()
             .map(|agent| GraphNode {
                 state: states.remove(&agent.id).unwrap_or(RunState::Idle),
@@ -697,7 +697,21 @@ impl MeshOrchestrator {
                     .collect(),
             })
             .collect();
+        let mut knowledge_bases = self.list_knowledge_bases().await?;
+        let mut kb_agent_links = self.repo.knowledge_links(None).await?;
+        let mut kb_counts = self.repo.knowledge_counts().await?;
+        if let GraphScope::Project(ws) = scope {
+            knowledge_bases.retain(|c| c.workspace_id.is_none_or(|id| id == ws));
+            let ids: HashSet<_> = knowledge_bases.iter().map(|c| c.id).collect();
+            let agents: HashSet<_> = nodes.iter().map(|n: &GraphNode| n.agent.id).collect();
+            kb_agent_links
+                .retain(|l| ids.contains(&l.collection_id) && agents.contains(&l.agent_id));
+            kb_counts.retain(|id, _| ids.contains(id));
+        }
         Ok(GraphSnapshot {
+            knowledge_bases,
+            kb_agent_links,
+            kb_counts,
             runs,
             workspaces,
             nodes,

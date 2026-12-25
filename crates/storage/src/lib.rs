@@ -5,6 +5,7 @@ pub mod history;
 mod repository;
 mod secrets;
 mod sqlite;
+pub use sqlite::knowledge::{KnowledgeRepository, VectorRow};
 
 pub use repository::{AttachmentRecord, MeshRepository, MessageLink};
 pub use secrets::{InMemorySecretStore, KeyringSecretStore, SecretStore};

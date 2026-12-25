@@ -16,6 +16,9 @@ macro_rules! uuid_id {
 }
 
 uuid_id!(WorkspaceId);
+uuid_id!(KnowledgeBaseId);
+uuid_id!(KnowledgeDocumentId);
+uuid_id!(KnowledgeChunkId);
 uuid_id!(AgentId);
 uuid_id!(ApiServiceId);
 uuid_id!(ChatId);

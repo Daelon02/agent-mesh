@@ -3,9 +3,15 @@ use async_trait::async_trait;
 use core_domain::{
     ApiServiceConfig, ApiServiceId, AppError, AppResult, AuthChannel, ModelDescriptor, NodeTarget,
 };
+use core_domain::{ApiSpending, ApiUsage, ChatId, MessageId};
+use sqlx::{sqlite::SqliteRow, Row};
+use std::collections::HashMap;
+use uuid::Uuid;
 
 #[async_trait]
 pub trait ApiServiceRepository: Send + Sync {
+    async fn chat_usage(&self, chat: ChatId) -> AppResult<HashMap<MessageId, ApiUsage>>;
+    async fn api_spending(&self) -> AppResult<HashMap<ApiServiceId, ApiSpending>>;
     async fn save_api_service(&self, service: &ApiServiceConfig) -> AppResult<()>;
     async fn get_api_service(&self, id: ApiServiceId) -> AppResult<ApiServiceConfig>;
     async fn list_api_services(&self) -> AppResult<Vec<ApiServiceConfig>>;
@@ -31,6 +37,40 @@ fn decode((id, json): (String, String)) -> AppResult<ApiServiceConfig> {
 
 #[async_trait]
 impl ApiServiceRepository for SqliteRepository {
+    async fn chat_usage(&self, chat: ChatId) -> AppResult<HashMap<MessageId, ApiUsage>> {
+        sqlx::query(
+            "SELECT u.* FROM messages m JOIN api_usage u ON u.message_id=m.id WHERE m.chat_id=?",
+        )
+        .bind(chat.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|row| Ok((MessageId(id(row, "message_id")?), usage(row)?)))
+        .collect()
+    }
+    async fn api_spending(&self) -> AppResult<HashMap<ApiServiceId, ApiSpending>> {
+        sqlx::query(
+            "SELECT service_id, COUNT(*) replies, SUM(input_tokens) input_tokens,
+            SUM(output_tokens) output_tokens, SUM(cached_tokens) cached_tokens,
+            SUM(cost_nanos) cost_nanos, SUM(requests) requests, SUM(reported) reported,
+            SUM(priced) priced FROM api_usage GROUP BY service_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|row| {
+            Ok((
+                ApiServiceId(id(row, "service_id")?),
+                ApiSpending {
+                    replies: row.try_get("replies").map_err(db)?,
+                    usage: usage(row)?,
+                },
+            ))
+        })
+        .collect()
+    }
     async fn save_api_service(&self, service: &ApiServiceConfig) -> AppResult<()> {
         service.validate()?;
         sqlx::query(
@@ -99,4 +139,44 @@ impl ApiServiceRepository for SqliteRepository {
         )
         .await
     }
+}
+fn id(row: &SqliteRow, column: &str) -> AppResult<Uuid> {
+    Uuid::parse_str(row.try_get(column).map_err(db)?)
+        .map_err(|_| AppError::Storage("Invalid API receipt ID".into()))
+}
+fn usage(row: &SqliteRow) -> AppResult<ApiUsage> {
+    Ok(ApiUsage {
+        input_tokens: row.try_get("input_tokens").map_err(db)?,
+        output_tokens: row.try_get("output_tokens").map_err(db)?,
+        cached_tokens: row.try_get("cached_tokens").map_err(db)?,
+        cost_nanos: row.try_get("cost_nanos").map_err(db)?,
+        requests: row.try_get("requests").map_err(db)?,
+        reported: row.try_get("reported").map_err(db)?,
+        priced: row.try_get("priced").map_err(db)?,
+    })
+}
+pub(super) async fn insert_usage(
+    conn: &mut sqlx::SqliteConnection,
+    message: MessageId,
+    service: ApiServiceId,
+    u: ApiUsage,
+) -> AppResult<()> {
+    let number = |n| i64::try_from(n).map_err(|_| AppError::Storage("Invalid API usage".into()));
+    sqlx::query(
+        "INSERT INTO api_usage(message_id,service_id,input_tokens,output_tokens,
+                 cached_tokens,cost_nanos,requests,reported,priced) VALUES(?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(message.to_string())
+    .bind(service.to_string())
+    .bind(number(u.input_tokens)?)
+    .bind(number(u.output_tokens)?)
+    .bind(number(u.cached_tokens)?)
+    .bind(number(u.cost_nanos)?)
+    .bind(number(u.requests)?)
+    .bind(number(u.reported)?)
+    .bind(number(u.priced)?)
+    .execute(conn)
+    .await
+    .map_err(db)?;
+    Ok(())
 }

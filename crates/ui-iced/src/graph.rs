@@ -265,6 +265,7 @@ pub struct Board<'a> {
     graph: &'a Graph,
     groups: Vec<(&'a str, Rectangle)>,
     pub positions: HashMap<AgentId, Point>,
+    pub kb_positions: HashMap<KnowledgeBaseId, Point>,
     active: HashSet<EdgeId>,
     queued: HashSet<EdgeId>,
 }
@@ -272,6 +273,15 @@ impl<'a> Board<'a> {
     pub fn new(lang: UiLanguage, data: &'a Data, graph: &'a Graph) -> Self {
         let mut positions = HashMap::new();
         let mut groups = vec![];
+        let mut kb_positions = HashMap::new();
+        let mut collections: HashMap<_, Vec<_>> = HashMap::new();
+        for c in &data.graph.knowledge_bases {
+            if let Some(ws) = c.workspace_id {
+                collections.entry(ws).or_default().push(c);
+            } else {
+                kb_positions.insert(c.id, Point::new(c.canvas_x, c.canvas_y));
+            }
+        }
         let mut per_project: HashMap<_, Vec<_>> = HashMap::new();
         for node in &data.graph.nodes {
             per_project
@@ -291,6 +301,10 @@ impl<'a> Board<'a> {
             for a in &agents {
                 bounds = bounds.union(&rect(Point::new(a.canvas_x, a.canvas_y)));
             }
+            let local = collections.remove(&ws.id).unwrap_or_default();
+            for c in &local {
+                bounds = bounds.union(&rect(Point::new(c.canvas_x, c.canvas_y)))
+            }
             let shift = Vector::new(
                 if groups.is_empty() {
                     0.
@@ -299,6 +313,9 @@ impl<'a> Board<'a> {
                 },
                 0.,
             );
+            for c in local {
+                kb_positions.insert(c.id, Point::new(c.canvas_x, c.canvas_y) + shift);
+            }
             for a in agents {
                 positions.insert(a.id, Point::new(a.canvas_x, a.canvas_y) + shift);
             }
@@ -327,6 +344,7 @@ impl<'a> Board<'a> {
             graph,
             groups,
             positions,
+            kb_positions,
             active,
             queued,
         }
@@ -337,6 +355,7 @@ impl<'a> Board<'a> {
                 .groups
                 .iter()
                 .map(|(_, r)| *r)
+                .chain(self.kb_positions.values().map(|p| rect(*p)))
                 .reduce(|a, b| a.union(&b))
                 .unwrap_or_else(|| rect(Point::ORIGIN));
             let scale = ((size.width - 50.) / bounds.width)
@@ -351,6 +370,19 @@ impl<'a> Board<'a> {
                 ),
             }
         })
+    }
+    pub fn kb_hit(&self, cam: Camera, p: Point) -> Option<KnowledgeBaseId> {
+        self.data
+            .graph
+            .knowledge_bases
+            .iter()
+            .rev()
+            .find(|c| {
+                self.kb_positions
+                    .get(&c.id)
+                    .is_some_and(|pos| rect(*pos).contains(cam.world(p)))
+            })
+            .map(|c| c.id)
     }
     pub fn hit(&self, cam: Camera, p: Point) -> Option<AgentId> {
         let world = cam.world(p);
@@ -390,6 +422,7 @@ pub enum Gesture {
     Idle,
     Pan(Point, Camera),
     Drag(AgentId, Point, Vector),
+    Knowledge(KnowledgeBaseId, Point, Vector),
 }
 fn box_at(frame: &mut Frame, r: Rectangle, bg: Color, line: Color) {
     let path = Path::rounded_rectangle(r.position(), r.size(), 10.into());
@@ -428,7 +461,9 @@ impl canvas::Program<Msg> for Board<'_> {
         let cam = self.camera(bounds.size());
         let msg = match event {
             canvas::Event::Mouse(ButtonPressed(mouse::Button::Left)) => {
-                if let Some(id) = self.hit(cam, p) {
+                if let Some(id) = self.kb_hit(cam, p) {
+                    *state = Gesture::Knowledge(id, p, Vector::ZERO);
+                } else if let Some(id) = self.hit(cam, p) {
                     *state = Gesture::Drag(id, p, Vector::ZERO);
                 } else if let Some(id) = self.edge_at(cam, p) {
                     return (event::Status::Captured, Some(Msg::EditEdge(Some(id))));
@@ -443,13 +478,28 @@ impl canvas::Program<Msg> for Board<'_> {
                     pan: initial.pan + (p - *start),
                     ..*initial
                 }))),
-                Gesture::Drag(_, start, delta) => {
+                Gesture::Knowledge(_, start, delta) | Gesture::Drag(_, start, delta) => {
                     *delta = (p - *start) * (1. / cam.scale);
                     Some(Msg::Camera(Some(cam)))
                 }
             },
             canvas::Event::Mouse(ButtonReleased(mouse::Button::Left)) => {
                 match std::mem::take(state) {
+                    Gesture::Knowledge(id, start, _) if start.distance(p) < 5. => {
+                        Some(Msg::Kb(kb::Input::Graph(id)))
+                    }
+                    Gesture::Knowledge(id, start, _) => self
+                        .data
+                        .graph
+                        .knowledge_bases
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| {
+                            Msg::Kb(kb::Input::Move(
+                                id,
+                                Point::new(c.canvas_x, c.canvas_y) + (p - start) * (1. / cam.scale),
+                            ))
+                        }),
                     Gesture::Drag(id, start, _) if start.distance(p) < 5. => Some(Msg::Node(id)),
                     Gesture::Drag(id, start, _) => self.data.agent(id).map(|a| {
                         Msg::Move(
@@ -484,7 +534,10 @@ impl canvas::Program<Msg> for Board<'_> {
             return mouse::Interaction::default();
         };
         let cam = self.camera(bounds.size());
-        if self.hit(cam, p).is_some() || self.edge_at(cam, p).is_some() {
+        if self.kb_hit(cam, p).is_some()
+            || self.hit(cam, p).is_some()
+            || self.edge_at(cam, p).is_some()
+        {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::Grab
@@ -539,19 +592,39 @@ impl canvas::Program<Msg> for Board<'_> {
                 _ => *p,
             })
         };
-        for e in &self.data.graph.edges {
-            let (Some(a), Some(b)) = (pos(e.source_agent_id), pos(e.target_agent_id)) else {
-                continue;
-            };
+        let kb_pos = |id| {
+            self.kb_positions.get(&id).map(|p| match state {
+                Gesture::Knowledge(k, _, delta) if *k == id => *p + *delta,
+                _ => *p,
+            })
+        };
+        let edges = self.data.graph.edges.iter().filter_map(|e| {
+            Some((
+                pos(e.source_agent_id)?,
+                pos(e.target_agent_id)?,
+                label(lang, e.mode),
+                self.active.contains(&e.id),
+                self.queued.contains(&e.id),
+                self.graph.editor.id == Some(e.id),
+            ))
+        });
+        let links = self.data.graph.kb_agent_links.iter().filter_map(|l| {
+            Some((
+                kb_pos(l.collection_id)?,
+                pos(l.agent_id)?,
+                (format!("KB · {}", l.top_k), crate::view::MANUAL),
+                false,
+                false,
+                false,
+            ))
+        });
+        for (a, b, (label, c), active, queued, selected) in edges.chain(links) {
             let curve = Curve::new(a, b);
             let b = curve.end;
-            let (label, c) = label(lang, e.mode);
-            let active = self.active.contains(&e.id);
-            let queued = self.queued.contains(&e.id);
             let d = (b - curve.last) * (1. / curve.last.distance(b).max(1.));
             let perp = Vector::new(-d.y, d.x);
             let path = curve.path();
-            if active || queued || self.graph.editor.id == Some(e.id) {
+            if active || queued || selected {
                 f.stroke(
                     &path,
                     Stroke::default()
@@ -682,6 +755,44 @@ impl canvas::Program<Msg> for Board<'_> {
             );
             f.fill(&Path::circle(p + Vector::new(19., 91.), 4.), c);
             write(&mut f, p + Vector::new(30., 82.), state, 13., c);
+        }
+        for base in &self.data.graph.knowledge_bases {
+            let Some(p) = kb_pos(base.id) else { continue };
+            let tint = crate::view::MANUAL;
+            box_at(&mut f, rect(p), PANEL, tint);
+            let badge = p + Vector::new(13., 11.);
+            f.fill(
+                &Path::rounded_rectangle(badge, Size::new(34., 20.), 5.into()),
+                Color { a: 0.16, ..tint },
+            );
+            write(&mut f, badge + Vector::new(8., 2.), "KB", 13., tint);
+            let backend = if base.embedding == EmbeddingBackend::LocalOffline {
+                lang.tr("Offline")
+            } else {
+                "API"
+            };
+            write(&mut f, p + Vector::new(57., 13.), backend, 13., tint);
+            write(
+                &mut f,
+                p + Vector::new(14., 42.),
+                short(&base.name, 19),
+                17.,
+                TEXT,
+            );
+            let count = self
+                .data
+                .graph
+                .kb_counts
+                .get(&base.id)
+                .copied()
+                .unwrap_or_default();
+            write(
+                &mut f,
+                p + Vector::new(14., 80.),
+                localized!(lang, "Documents · {count}", "Документів · {count}"),
+                13.,
+                MUTED,
+            );
         }
         vec![f.into_geometry()]
     }

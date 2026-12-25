@@ -30,7 +30,7 @@ pub struct MessageLink {
 /// time and ownership. Lists are ordered by creation time, then ID.
 #[async_trait]
 pub trait MeshRepository:
-    Send + Sync + crate::PluginRepository + crate::ApiServiceRepository
+    Send + Sync + crate::PluginRepository + crate::ApiServiceRepository + crate::KnowledgeRepository
 {
     async fn load_settings(&self) -> AppResult<core_domain::AppSettings>;
     async fn save_settings(&self, settings: &core_domain::AppSettings) -> AppResult<()>;
@@ -119,6 +119,17 @@ pub trait MeshRepository:
         value: &ChatMessage,
         records: &[AttachmentRecord<'_>],
         composer: Option<ChatId>,
+    ) -> AppResult<bool> {
+        self.commit_message(value, records, composer, None).await
+    }
+
+    /// Store the receipt and assistant reply in the same transaction.
+    async fn commit_message(
+        &self,
+        value: &ChatMessage,
+        records: &[AttachmentRecord<'_>],
+        composer: Option<ChatId>,
+        receipt: Option<(core_domain::ApiServiceId, core_domain::ApiUsage)>,
     ) -> AppResult<bool>;
     /// Bounded excerpts for the chat directory. No attachment bodies or thumbnails.
     async fn draft_previews(&self) -> AppResult<Vec<(ChatId, String)>>;

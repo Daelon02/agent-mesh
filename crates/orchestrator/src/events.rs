@@ -36,6 +36,9 @@ pub struct LiveRun {
 
 #[derive(Debug, Clone, Default)]
 pub struct GraphSnapshot {
+    pub knowledge_bases: Vec<core_domain::KnowledgeCollection>,
+    pub kb_agent_links: Vec<core_domain::KnowledgeAgentLink>,
+    pub kb_counts: std::collections::HashMap<core_domain::KnowledgeBaseId, u32>,
     pub runs: Vec<LiveRun>,
     pub workspaces: Vec<Workspace>,
     pub nodes: Vec<GraphNode>,

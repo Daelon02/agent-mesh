@@ -1,5 +1,6 @@
 pub(crate) mod api;
 mod drafts;
+pub(crate) mod knowledge;
 pub(crate) mod plugins;
 
 use async_trait::async_trait;
@@ -116,7 +117,37 @@ impl SqliteRepository {
                 .await
         }
         .map_err(db)?;
-        sqlx::migrate!("../../migrations")
+        let mut migrations = sqlx::migrate!("../../migrations");
+        // A preview build shipped the unchanged API usage script as v15.
+        // Keep SQLx checksum validation and history intact on that branch.
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='_sqlx_migrations')",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(db)?
+        {
+            let prior: Option<Vec<u8>> =
+                sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=15")
+                    .fetch_optional(&pool)
+                    .await
+                    .map_err(db)?;
+            if migrations
+                .iter()
+                .any(|m| m.version == 16 && prior.as_deref() == Some(m.checksum.as_ref()))
+            {
+                let scripts = migrations.migrations.to_mut();
+                for script in scripts.iter_mut() {
+                    script.version = match script.version {
+                        15 => 16,
+                        16 => 15,
+                        v => v,
+                    };
+                }
+                scripts.sort_by_key(|m| m.version);
+            }
+        }
+        migrations
             .run(&pool)
             .await
             .map_err(|e| AppError::Storage(e.to_string()))?;
@@ -843,12 +874,16 @@ impl MeshRepository for SqliteRepository {
         drafts::save(&self.pool, chat, text, files).await
     }
 
-    async fn commit_input(
+    async fn commit_message(
         &self,
         value: &ChatMessage,
         records: &[crate::AttachmentRecord<'_>],
         composer: Option<ChatId>,
+        receipt: Option<(core_domain::ApiServiceId, core_domain::ApiUsage)>,
     ) -> AppResult<bool> {
+        if receipt.is_some() && value.role != core_domain::MessageRole::Assistant {
+            return Err(AppError::Validation("Expected an assistant reply".into()));
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let (source, edge) = match value.origin {
             MessageOrigin::Direct => (None, None),
@@ -879,6 +914,9 @@ impl MeshRepository for SqliteRepository {
         .map_err(db)?;
         let inserted = result.rows_affected() == 1;
         if inserted {
+            if let Some((profile, usage)) = receipt {
+                api::insert_usage(&mut tx, value.id, profile, usage).await?;
+            }
             if let Some(chat) = composer {
                 sqlx::query("DELETE FROM chat_drafts WHERE chat_id = ?")
                     .bind(chat.to_string())

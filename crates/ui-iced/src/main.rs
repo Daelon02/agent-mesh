@@ -10,6 +10,7 @@ mod data;
 mod drafts;
 mod graph;
 mod import;
+mod kb;
 mod limits;
 mod mission;
 mod palette;
@@ -63,11 +64,13 @@ enum Tab {
     Graph,
     Logs,
     Plugins,
+    Knowledge,
     Settings,
 }
 #[derive(Clone)]
 enum Msg {
     Api(api::Input),
+    Kb(kb::Input),
     Plugin(plugins::Input),
     CloseRequested(iced::window::Id),
     SaveDrafts,
@@ -183,6 +186,7 @@ struct App {
     palette: Option<palette::Palette>,
     path: PathBuf,
     api: api::State,
+    kb: kb::State,
     plugins: plugins::State,
     engine: Option<MeshOrchestrator>,
     tab: Tab,
@@ -237,6 +241,7 @@ impl App {
             palette: None,
             path,
             api: api::State::default(),
+            kb: Default::default(),
             plugins: plugins::State::default(),
             engine: None,
             tab: Tab::Chats,
@@ -511,6 +516,7 @@ impl App {
         }
         match msg {
             Msg::Api(input) => return self.api_update(input),
+            Msg::Kb(input) => return self.kb_update(input),
             Msg::Plugin(input) => return self.plugin_update(input),
             Msg::CloseRequested(id) => self.autosave.close(id),
             Msg::SaveDrafts => return self.save_drafts(),
@@ -641,8 +647,11 @@ impl App {
                         agent_id,
                         state: RunState::Completed,
                         ..
-                    }) => self.refresh_limits(Some(*agent_id)),
-                    None => self.refresh_limits(None),
+                    }) => Task::batch([
+                        self.refresh_limits(Some(*agent_id)),
+                        self.refresh_spending(),
+                    ]),
+                    None => Task::batch([self.refresh_limits(None), self.refresh_spending()]),
                     _ => Task::none(),
                 };
                 match &event {
@@ -753,6 +762,10 @@ impl App {
             Msg::Tab(tab) => {
                 self.tab = tab;
                 self.plugins.secrets.clear();
+                if tab == Tab::Knowledge {
+                    self.notice = None;
+                    return self.kb_update(kb::Input::Load);
+                }
                 if tab == Tab::Plugins {
                     return self.plugin_update(plugins::Input::Load);
                 }

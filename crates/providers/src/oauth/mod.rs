@@ -175,6 +175,9 @@ impl WireTransport for OAuthSession<'_> {
 #[async_trait::async_trait]
 pub trait WireTransport: Send + Sync {
     fn endpoint(&self, path: &str) -> AppResult<Url>;
+    fn measure(&self, _model: &str, _usage: &Value) -> Option<core_domain::ApiUsage> {
+        None
+    }
     fn check_reply(&self, _text: &str) -> AppResult<()> {
         Ok(())
     }
@@ -265,12 +268,18 @@ pub trait WireTransport: Send + Sync {
         req.validate()?;
         let (url, mut body) = wire::payload(protocol, req, |path| self.endpoint(path))?;
         tools::declare(protocol, req, &mut body);
+        let mut total: Option<core_domain::ApiUsage> = None;
         for round in 0..=crate::MAX_TOOL_ROUNDS {
             let response = self.send_api(url.clone(), Some(&body)).await?;
             let mut calls = tools::Calls::default();
-            let output = wire::read(protocol, req, response, &mut calls).await?;
+            let mut usage = Value::Null;
+            let mut output = wire::read(protocol, req, response, &mut calls, &mut usage).await?;
+            if let Some(round) = req.model.as_ref().and_then(|m| self.measure(&m.0, &usage)) {
+                total.get_or_insert_default().add_round(round);
+            }
             self.check_reply(&output.full_text)?;
             if !calls.pending(protocol) {
+                output.api_usage = total;
                 return output.finish(req).await;
             }
             let host = req

@@ -14,6 +14,7 @@ pub(super) enum Icon {
     Inbox,
     Graph,
     Plugins,
+    Knowledge,
     Logs,
     Split,
     Inspector,
@@ -85,6 +86,22 @@ impl Icon {
         use Icon::*;
         match self {
             Check => line(&[(3., 9.), (7., 13.), (15., 5.)]),
+            Knowledge => {
+                line(&[
+                    (2., 3.),
+                    (6., 3.),
+                    (9., 5.),
+                    (12., 3.),
+                    (16., 3.),
+                    (16., 14.),
+                    (12., 14.),
+                    (9., 16.),
+                    (6., 14.),
+                    (2., 14.),
+                    (2., 3.),
+                ]);
+                line(&[(9., 5.), (9., 16.)]);
+            }
             Plugins => {
                 for (x, y) in [(2., 2.), (10., 2.), (2., 10.), (10., 10.)] {
                     f.stroke(&Path::rectangle(pt(x, y), Size::new(5., 5.)), stroke);

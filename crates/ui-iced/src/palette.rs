@@ -37,6 +37,7 @@ const ACTIONS: &[(Command, &str, &str)] = &[
     (Command::Open(Tab::Graph), "Open Graph", "Ctrl+3"),
     (Command::Open(Tab::Logs), "Open Logs", "Ctrl+4"),
     (Command::Open(Tab::Plugins), "Open Plugins & MCP", "Ctrl+5"),
+    (Command::Open(Tab::Knowledge), "Open Knowledge", "Ctrl+6"),
     (Command::Open(Tab::Settings), "Open Settings", "Ctrl+,"),
     (Command::Split, "Toggle Split View", "Ctrl+\\"),
     (Command::Refresh, "Refresh Models", ""),

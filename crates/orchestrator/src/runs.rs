@@ -315,7 +315,20 @@ impl MeshOrchestrator {
             origin: MessageOrigin::Direct,
             created_at: now_ms()?,
         };
-        if !self.repo.insert_message(&message).await? {
+        let receipt = match &job.agent.auth_mode {
+            core_domain::AuthMode::ApiKey { secret_key_name } => Some((
+                core_domain::ApiServiceId::from_key(secret_key_name)?,
+                output
+                    .api_usage
+                    .unwrap_or_else(core_domain::ApiUsage::unreported),
+            )),
+            _ => None,
+        };
+        if !self
+            .repo
+            .commit_message(&message, &[], None, receipt)
+            .await?
+        {
             return Err(AppError::Storage("assistant reply was not inserted".into()));
         }
         let message = Arc::new(message);
@@ -332,6 +345,12 @@ impl MeshOrchestrator {
         }
         let (tx, mut rx) = mpsc::channel(CHANNEL_SIZE);
         let mut request = ChatRequest::new(std::mem::take(&mut job.input.prompt));
+        let context = tokio::select! {
+            biased;
+            _=job.cancel.cancelled()=>return Err(AppError::Cancelled),
+            result=self.knowledge_context(job.agent.id,&request.prompt,job.cancel.clone())=>result?,
+        };
+        request.prompt.insert_str(0, &context);
         request.attach(&std::mem::take(&mut job.input.files));
         let channel = job.agent.auth_mode.channel();
         let stateless = matches!(

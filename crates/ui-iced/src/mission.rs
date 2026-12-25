@@ -20,6 +20,7 @@ impl Filter {
 pub enum Panel {
     #[default]
     Connections,
+    Knowledge,
     Activity,
 }
 

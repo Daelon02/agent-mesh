@@ -144,6 +144,9 @@ pub enum ReplyStage {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamOutput {
+    /// Local billing metadata only. Never accept charges from desktop bridges.
+    #[serde(skip)]
+    pub api_usage: Option<core_domain::ApiUsage>,
     pub full_text: String,
     pub external_thread_id: Option<String>,
 }
@@ -230,6 +233,7 @@ pub async fn cancellable<T>(
 impl StreamOutput {
     fn start(request: &ChatRequest) -> Self {
         Self {
+            api_usage: None,
             full_text: String::new(),
             external_thread_id: request.external_thread_id.to_owned(),
         }

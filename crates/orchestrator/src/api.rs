@@ -3,13 +3,15 @@ use core_domain::{
     AgentConfig, ApiServiceConfig, ApiServiceId, AppError, AppResult, AuthMode, ModelDescriptor,
     NodeTarget,
 };
+use core_domain::{ApiSpending, ApiUsage, ChatId, MessageId};
 use providers::AgentProvider;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Debug)]
 pub struct ApiServiceStatus {
     pub config: ApiServiceConfig,
+    pub spending: ApiSpending,
     pub configured: bool,
     pub models: Vec<ModelDescriptor>,
 }
@@ -31,6 +33,12 @@ fn check_agent(a: &AgentConfig, cfg: &ApiServiceConfig) -> AppResult<()> {
 }
 
 impl MeshOrchestrator {
+    pub async fn chat_usage(&self, chat: ChatId) -> AppResult<HashMap<MessageId, ApiUsage>> {
+        self.repo.chat_usage(chat).await
+    }
+    pub async fn api_spending(&self) -> AppResult<HashMap<ApiServiceId, ApiSpending>> {
+        self.repo.api_spending().await
+    }
     pub(super) async fn validate_api_agent(&self, a: &AgentConfig) -> AppResult<()> {
         if let AuthMode::ApiKey { secret_key_name } = &a.auth_mode {
             let id = ApiServiceId::from_key(secret_key_name)?;
@@ -40,6 +48,7 @@ impl MeshOrchestrator {
     }
     pub async fn list_api_services(&self) -> AppResult<Vec<ApiServiceStatus>> {
         let _guard = self.api_versions.lock().await;
+        let totals = self.api_spending().await?;
         let mut statuses = Vec::new();
         for config in self.repo.list_api_services().await? {
             let secrets = self.secrets.clone();
@@ -53,6 +62,7 @@ impl MeshOrchestrator {
             .map_err(|_| keyring_error())??;
             let models = self.repo.api_models(&config).await?;
             statuses.push(ApiServiceStatus {
+                spending: totals.get(&config.id).copied().unwrap_or_default(),
                 config,
                 configured,
                 models,
@@ -61,6 +71,12 @@ impl MeshOrchestrator {
         Ok(statuses)
     }
     async fn forget_api_key(&self, id: ApiServiceId) -> AppResult<()> {
+        // An embedding index belongs to this specific destination. Do not
+        // discard a working key before a restricted deletion, or silently
+        // redirect subsequent document indexing to another endpoint.
+        if self.repo.list_knowledge_bases().await?.iter().any(|c|matches!(c.embedding,core_domain::EmbeddingBackend::ApiService{service_id,..} if service_id==id)){
+            return Err(AppError::Validation("Change the embedding profile of linked collections first".into()));
+        }
         let secrets = self.secrets.clone();
         tokio::task::spawn_blocking(move || match secrets.delete_secret(&id.secret_key()) {
             Ok(()) | Err(AppError::NotFound(_)) => Ok(()),

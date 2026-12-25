@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/knowledge",
     "crates/api-services",
     "crates/mcp",
     "crates/attachment-codec",
@@ -25,6 +26,7 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+knowledge = { path = "crates/knowledge" }
 api-services = { path = "crates/api-services" }
 zeroize = "1"
 mcp = { path = "crates/mcp" }

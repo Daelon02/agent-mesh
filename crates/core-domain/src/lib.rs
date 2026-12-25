@@ -5,6 +5,8 @@ mod attachment;
 mod error;
 mod graph;
 mod ids;
+mod knowledge;
+pub use knowledge::*;
 mod model;
 mod settings;
 mod state;

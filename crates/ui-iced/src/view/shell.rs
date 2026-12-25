@@ -63,6 +63,7 @@ impl App {
             route(Icon::Inbox, lang.tr("Inbox"), Tab::Inbox, count),
             route(Icon::Graph, lang.tr("Graph"), Tab::Graph, 0),
             route(Icon::Plugins, lang.tr("Plugins & MCP"), Tab::Plugins, 0),
+            route(Icon::Knowledge, lang.tr("Knowledge"), Tab::Knowledge, 0),
             vertical_space(),
         ]
         .push_maybe(self.remote.running().map(|_| {
@@ -292,6 +293,15 @@ impl App {
         let mut bar = row![label].align_y(Center).spacing(5);
         if api {
             bar = bar.push(badge("API", MANUAL))
+        }
+        let count = d
+            .graph
+            .kb_agent_links
+            .iter()
+            .filter(|l| l.agent_id == id)
+            .count();
+        if count > 0 {
+            bar = bar.push(badge(format!("KB · {count}"), MANUAL));
         }
         bar = bar.push(pill);
         if let Some(c) = chat {

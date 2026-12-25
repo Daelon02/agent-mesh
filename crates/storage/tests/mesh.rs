@@ -836,3 +836,55 @@ async fn api_service_crud_and_profile_scoped_catalog() -> AppResult<()> {
     assert_eq!(db.list_api_services().await?, [other]);
     Ok(())
 }
+#[tokio::test]
+async fn api_receipts_are_atomic_persistent_and_independent_of_chat_lifetime() -> AppResult<()> {
+    use storage::ApiServiceRepository;
+    let temp = tempfile::tempdir()?;
+    let path = format!("sqlite://{}", temp.path().join("usage.db").display());
+    let db = SqliteRepository::connect_and_migrate(&path).await?;
+    db.create_workspace(&workspace(FIRST)).await?;
+    db.create_agent(&agent(A, FIRST, ProviderKind::Gemini))
+        .await?;
+    db.create_chat(&chat(A)).await?;
+    let a = ApiServiceId(Uuid::from_u128(123));
+    let b = ApiServiceId(Uuid::from_u128(456));
+    let receipt = ApiUsage {
+        input_tokens: 120,
+        output_tokens: 20,
+        cached_tokens: 8,
+        cost_nanos: 39100,
+        requests: 1,
+        reported: 1,
+        priced: 1,
+    };
+    let bad = ApiUsage {
+        cached_tokens: 999,
+        ..receipt
+    };
+    let m = message(1, A, MessageOrigin::Direct);
+    assert!(db
+        .commit_message(&m, &[], None, Some((a, bad)))
+        .await
+        .is_err());
+    assert!(db.list_messages(m.chat_id).await?.is_empty());
+    for (id, service) in [(1, a), (2, a), (3, b)] {
+        assert!(
+            db.commit_message(
+                &message(id, A, MessageOrigin::Direct),
+                &[],
+                None,
+                Some((service, receipt))
+            )
+            .await?
+        );
+    }
+    db.pool().close().await;
+    let db = SqliteRepository::connect_and_migrate(&path).await?;
+    assert_eq!(db.chat_usage(m.chat_id).await?[&m.id], receipt);
+    db.delete_chat(m.chat_id).await?;
+    let totals = db.api_spending().await?;
+    assert_eq!(totals[&a].replies, 2);
+    assert_eq!(totals[&a].usage.cost_nanos, 78200);
+    assert_eq!(totals[&b].usage, receipt);
+    Ok(())
+}

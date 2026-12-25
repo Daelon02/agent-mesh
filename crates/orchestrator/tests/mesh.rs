@@ -1137,15 +1137,22 @@ async fn api_graph_history_skills_inbox_and_interrupted_reply() -> AppResult<()>
           assert_eq!(v["instructions"],"Global\n\n## Review\nFollow skill\n\ninstruction");
           assert_eq!(v["tools"][0]["name"],"mesh_0_lookup");
           let input=v["input"].to_string();
+          let current=v["input"].as_array().and_then(|items|items.iter().rev().find(|item|item["role"]=="user")).map(|item|item["content"].to_string()).ok_or("missing user message");
+          if input.contains("file.txt") || input.contains("break stream"){
+              assert!(!input.contains("northern station"),"retrieved data leaked into replayed history");
+          }else{
+              assert!(current.is_ok_and(|s|s.contains("[Atlas · reference.md #1]") && s.contains("northern station")));
+          }
           if input.contains("break stream"){
               assert!(input.contains("file.txt") && input.contains("earlier document") && input.contains("verified answer"));
               return format!("data: {}\n\n",json!({"type":"response.output_text.delta","delta":"incomplete"}))
           }
-          let event=if input.contains("verified-result"){
+          let mut event=if input.contains("verified-result"){
               json!({"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"verified answer"}]}]}})
           }else{
               json!({"type":"response.completed","response":{"output":[{"type":"function_call","name":"mesh_0_lookup","call_id":"1","arguments":"{}"}]}})
           };
+          event["response"]["usage"]=json!({"input_tokens":125,"output_tokens":15});
           format!("data: {event}\n\n")
       }));
     let task = tokio::spawn(async move {
@@ -1209,6 +1216,13 @@ async fn api_graph_history_skills_inbox_and_interrupted_reply() -> AppResult<()>
     e.create_edge(A, B, AUTO, None).await?;
     e.create_edge(B, C, AUTO, None).await?;
     let mut events = e.subscribe();
+    let kb = reference_base(&mesh).await?;
+    e.link_knowledge_agent(KnowledgeAgentLink {
+        collection_id: kb.id,
+        agent_id: B,
+        top_k: 3,
+    })
+    .await?;
     e.send_user_message(mesh.chat, "route").await?;
     tokio::time::timeout(LIMIT, async {
         while let Ok(event) = events.recv().await {
@@ -1254,12 +1268,168 @@ async fn api_graph_history_skills_inbox_and_interrupted_reply() -> AppResult<()>
     mesh.idle().await?;
     let before = e.list_messages(chat).await?;
     assert_eq!(before.len(), 4);
+    let receipts = e.chat_usage(chat).await?;
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[&before[1].id].total_tokens(), 280);
+    let fork = e.fork_chat(chat, before[1].id).await?;
+    assert!(e.chat_usage(fork.id).await?.is_empty());
     e.send_user_message(chat, "break stream").await?;
     mesh.idle().await?;
     let after = e.list_messages(chat).await?;
     assert_eq!(after.len(), 5);
     assert_eq!(after[4].role, MessageRole::User);
+    let stats = e.api_spending().await?[&service.id];
+    assert_eq!(stats.replies, 2);
+    assert_eq!(stats.usage.total_tokens(), 560);
+    assert_eq!(stats.usage.priced, 0);
+    assert!(e.chat_usage(mesh.chat).await?.is_empty());
     assert!(e.get_chat(chat).await?.external_thread_id.is_none());
     task.abort();
+    Ok(())
+}
+
+async fn reference_base(mesh: &Mesh) -> AppResult<KnowledgeCollection> {
+    let e = &mesh.engine;
+    let kb = KnowledgeCollection {
+        id: KnowledgeBaseId(uuid::Uuid::now_v7()),
+        workspace_id: Some(mesh.project),
+        name: "Atlas".into(),
+        description: String::new(),
+        embedding: EmbeddingBackend::LocalOffline,
+        canvas_x: -310.,
+        canvas_y: 0.,
+        created_at: 1,
+    };
+    e.save_knowledge_base(&kb).await?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reference.md");
+    std::fs::write(&path, "route to northern station")?;
+    assert!(
+        e.ingest_knowledge_file(kb.id, &path, Default::default())
+            .await?
+    );
+    assert!(
+        !e.ingest_knowledge_file(kb.id, &path, Default::default())
+            .await?
+    );
+    Ok(kb)
+}
+#[tokio::test]
+async fn knowledge_local_subscription_graph_and_chat_index() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let kb = reference_base(&mesh).await?;
+    let global = KnowledgeCollection {
+        id: KnowledgeBaseId(uuid::Uuid::now_v7()),
+        workspace_id: None,
+        name: "Shared".into(),
+        ..kb.clone()
+    };
+    e.save_knowledge_base(&global).await?;
+    for agent_id in [A, C] {
+        e.link_knowledge_agent(KnowledgeAgentLink {
+            collection_id: kb.id,
+            agent_id,
+            top_k: 1,
+        })
+        .await?;
+    }
+    e.update_kb_position(kb.id, -250., 100.).await?;
+    let snap = e.graph_snapshot(GraphScope::AllProjects).await?;
+    assert_eq!(snap.kb_agent_links.len(), 2);
+    assert_eq!(snap.kb_counts[&kb.id], 1);
+    assert_eq!(snap.knowledge_bases[0].canvas_y, 100.);
+    let one = e.graph_snapshot(GraphScope::Project(mesh.project)).await?;
+    assert_eq!(one.kb_agent_links.len(), 1);
+    let two = e.graph_snapshot(GraphScope::Project(mesh.other)).await?;
+    assert_eq!(two.knowledge_bases, vec![global.clone()]);
+    assert!(two.kb_agent_links.is_empty());
+    e.reindex_knowledge_base(kb.id, Default::default()).await?;
+    let msg = mesh.send("route").await?;
+    assert!(
+        e.ingest_chat_message(global.id, msg, Default::default())
+            .await?
+    );
+    assert!(
+        !e.ingest_chat_message(global.id, msg, Default::default())
+            .await?
+    );
+    let chat = e.create_chat(C, "Remote").await?;
+    e.send_user_message(chat.id, "route").await?;
+    mesh.idle().await?;
+    let calls = mesh.probe.calls.lock().await;
+    assert_eq!(calls.len(), 2);
+    assert!(calls
+        .iter()
+        .all(|call| call.prompt.contains("[Atlas · reference.md #1]")
+            && call.prompt.ends_with("route")
+            && call.system.as_deref() == Some("instruction")));
+    drop(calls);
+    assert_eq!(e.list_messages(chat.id).await?[0].content, "route");
+    e.unlink_knowledge_agent(kb.id, C).await?;
+    e.delete_knowledge_base(kb.id).await?;
+    assert!(e
+        .graph_snapshot(GraphScope::AllProjects)
+        .await?
+        .kb_agent_links
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn knowledge_profile_switch_is_atomic_and_preserves_credentials() -> AppResult<()> {
+    use axum::{routing::post, Json, Router};
+    use serde_json::{json, Value};
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let mut kb = reference_base(&mesh).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let service = ApiServiceConfig {
+        id: ApiServiceId(uuid::Uuid::now_v7()),
+        name: "Embedding profile".into(),
+        vendor: ApiVendor::OpenAi,
+        base_url: Some(format!("http://{}", listener.local_addr()?)),
+        created_at: 1,
+    };
+    let router = Router::new().route(
+        "/v1/embeddings",
+        post(|Json(body): Json<Value>| async move {
+            let vector = if body["model"] == "broken" {
+                [0, 0]
+            } else {
+                [1, 2]
+            };
+            Json(json!({"data":[{"index":0,"embedding":vector}]}))
+        }),
+    );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    e.save_api_service(&service).await?;
+    e.save_api_service_key(service.id, &uuid::Uuid::now_v7().to_string())
+        .await?;
+    let backend = |name: &str| EmbeddingBackend::ApiService {
+        service_id: service.id,
+        model: ModelId(name.into()),
+    };
+    kb.embedding = backend("working");
+    e.save_knowledge_base(&kb).await?;
+    kb.embedding = backend("broken");
+    assert!(e.save_knowledge_base(&kb).await.is_err());
+    assert_eq!(
+        e.list_knowledge_bases().await?[0].embedding,
+        backend("working")
+    );
+    assert!(e.delete_api_service(service.id).await.is_err());
+    assert_eq!(
+        e.search_knowledge(kb.id, "unrelated", 1, Default::default())
+            .await?
+            .len(),
+        1
+    );
+    kb.embedding = EmbeddingBackend::LocalOffline;
+    e.save_knowledge_base(&kb).await?;
+    e.delete_api_service(service.id).await?;
+    server.abort();
     Ok(())
 }

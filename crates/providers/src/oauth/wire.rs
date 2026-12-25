@@ -131,6 +131,7 @@ impl Event {
         req: &ChatRequest,
         out: &mut StreamOutput,
         calls: &mut super::tools::Calls,
+        usage: &mut Value,
     ) -> AppResult<bool> {
         if self.data.is_empty() {
             return Ok(false);
@@ -145,6 +146,22 @@ impl Event {
             || matches!(kind, "response.failed" | "response.incomplete" | "error")
         {
             return Err(failure("Generation failed"));
+        }
+        // Usage snapshots are cumulative within a single HTTP request.
+        // Claude splits input/cache counters and final output across events.
+        let snapshot = match protocol {
+            OpenAiResponses if kind == "response.completed" => &v["response"]["usage"],
+            GeminiGenerateContent => &v["usageMetadata"],
+            AnthropicMessages if kind == "message_start" => &v["message"]["usage"],
+            AnthropicMessages if kind == "message_delta" => &v["usage"],
+            _ => &Value::Null,
+        };
+        if let Some(fields) = snapshot.as_object() {
+            for (key, count) in fields {
+                if !count.is_null() {
+                    usage[key] = count.clone();
+                }
+            }
         }
         if req.tools.is_some() {
             calls.observe(protocol, kind, &v)?;
@@ -239,6 +256,7 @@ pub(super) async fn read(
     req: &ChatRequest,
     mut response: Response,
     calls: &mut super::tools::Calls,
+    usage: &mut Value,
 ) -> AppResult<StreamOutput> {
     let mut out = StreamOutput::start(req);
     let mut line = Vec::new();
@@ -261,7 +279,7 @@ pub(super) async fn read(
                 continue;
             };
             if raw.is_empty() || raw == b"\r" {
-                if event.emit(protocol, req, &mut out, calls).await? {
+                if event.emit(protocol, req, &mut out, calls, usage).await? {
                     return Ok(out);
                 }
                 event = Event::default();

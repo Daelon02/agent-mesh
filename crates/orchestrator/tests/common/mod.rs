@@ -151,6 +151,7 @@ impl AgentProvider for Mock {
         .await
         .map_err(|_| AppError::Cancelled)?;
         Ok(StreamOutput {
+            api_usage: None,
             full_text: reply,
             external_thread_id: Some(thread),
         })

@@ -15,6 +15,11 @@ impl App {
         ]
         .align_y(Center)]
         .spacing(10);
+        if !s.profiles.is_empty() {
+            profiles=profiles.push(note(localized!(lang,
+            "Completed replies in Agent Mesh · Estimated USD at standard rates. Discounts, free tiers and custom pricing may differ.",
+            "Завершені відповіді в Agent Mesh · Оцінка в USD за стандартними тарифами без урахування знижок, безкоштовних квот і власних тарифів.")));
+        }
         for p in &s.profiles {
             let id = p.config.id;
             let (status, color) = if p.configured {
@@ -22,27 +27,29 @@ impl App {
             } else {
                 ("Not set", AMBER)
             };
-            profiles = profiles.push(
-                row![
-                    badge(p.config.vendor.to_string(), MANUAL),
-                    tab(
-                        &short(&p.config.name, 26),
-                        Msg::Api(Api::Edit(Some(id))),
-                        s.editing == Some(id)
-                    ),
-                    horizontal_space(),
-                    note(localized!(
-                        lang,
-                        "Models · {}",
-                        "Моделей · {}",
-                        p.models.len()
-                    )),
-                    badge(lang.tr(status), color),
-                    link(lang.tr("Edit"), Msg::Api(Api::Edit(Some(id))))
-                ]
-                .align_y(Center)
-                .spacing(8),
-            )
+            profiles = profiles
+                .push(
+                    row![
+                        badge(p.config.vendor.to_string(), MANUAL),
+                        tab(
+                            &short(&p.config.name, 26),
+                            Msg::Api(Api::Edit(Some(id))),
+                            s.editing == Some(id)
+                        ),
+                        horizontal_space(),
+                        note(localized!(
+                            lang,
+                            "Models · {}",
+                            "Моделей · {}",
+                            p.models.len()
+                        )),
+                        badge(lang.tr(status), color),
+                        link(lang.tr("Edit"), Msg::Api(Api::Edit(Some(id))))
+                    ]
+                    .align_y(Center)
+                    .spacing(8),
+                )
+                .push(usage::spending(lang, p.spending))
         }
         let vendors = row(VENDORS
             .into_iter()

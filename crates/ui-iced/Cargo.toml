@@ -29,7 +29,7 @@ pulldown-cmark.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 core-domain.workspace = true
-iced.workspace = true
+iced = { workspace = true, features = ["svg"] }
 iced_tiny_skia = { version = "0.13", default-features = false }
 orchestrator.workspace = true
 providers.workspace = true
@@ -39,7 +39,12 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["std", "v7"] }
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [dev-dependencies]
+resvg = { version = "0.42", default-features = false }
+ico = "0.6"
 axum.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls"] }
 base64.workspace = true

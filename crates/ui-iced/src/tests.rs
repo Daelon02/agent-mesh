@@ -177,6 +177,7 @@ impl AgentProvider for Echo {
     }
     async fn stream_reply(&self, r: ChatRequest, _: CancellationToken) -> AppResult<StreamOutput> {
         Ok(StreamOutput {
+            api_usage: None,
             external_thread_id: None,
             full_text: r.prompt,
         })
@@ -3228,7 +3229,13 @@ async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
     let router=axum::Router::new().route("/v1beta/models",axum::routing::get(||async{
-        axum::Json(serde_json::json!({"models":[{"name":"models/gemini-test","displayName":"Gemini Test"}]}))
+        axum::Json(serde_json::json!({"models":[{"name":"models/gemini-4-neon","displayName":"Gemini Neon"}]}))
+    })).route("/v1beta/models/gemini-4-neon:streamGenerateContent",axum::routing::post(||async{
+        let frame=serde_json::json!({
+            "candidates":[{"content":{"parts":[{"text":"У звіті порівняй витрати за березень і квітень. Окремо покажи, як змінилася середня вартість відповіді."}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":1240,"cachedContentTokenCount":400,"candidatesTokenCount":120,"thoughtsTokenCount":40,"totalTokenCount":1400}
+        });
+        ([("content-type","text/event-stream")],format!("data: {frame}\n\n"))
     }));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
@@ -3252,7 +3259,7 @@ async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
     assert_eq!(engine.list_api_services().await?.len(), 1);
     let tested = result_of(app.update(Msg::Api(Api::Test))).await?;
     let _ = app.update(tested);
-    server.abort();
+
     let p = app
         .api
         .profiles
@@ -3260,7 +3267,7 @@ async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
         .ok_or_else(|| AppError::NotFound("profile".into()))?;
     assert!(p.configured);
     let id = p.config.id;
-    let model = ModelId("gemini-test".into());
+    let model = ModelId("gemini-4-neon".into());
     assert_eq!(p.models.len(), 1);
     assert_eq!(p.models[0].model_id, model);
     for (lang, name) in [
@@ -3306,6 +3313,13 @@ async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
         .create_edge(A, a.id, EdgeMode::RequireApproval, None)
         .await?;
     let chat = engine.create_chat(a.id, "API research").await?;
+    engine
+        .send_user_message(chat.id, "Що варто додати до звіту?")
+        .await?;
+    engine.wait_idle().await;
+    server.abort();
+    let totals = engine.api_spending().await?;
+    assert_eq!(totals[&id].usage.cost_nanos, 4_980_000);
     app.form = None;
     app.selection = Selection {
         project: Some(a.workspace_id),
@@ -3315,8 +3329,77 @@ async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
     };
     app.feed.replace(Data::load(&engine, app.selection).await?);
     app.tab = Tab::Chats;
+    assert_eq!(app.feed.data.api_usage.len(), 1);
     capture(&app, 1320, 840, "api-chat")?;
+    let loaded = result_of(app.update(Msg::Api(Api::Open))).await?;
+    let _ = app.update(loaded);
+    assert_eq!(app.api.profiles[0].spending, totals[&id]);
+    capture(&app, 1320, 930, "api-spending-uk")?;
+    app.settings.values.ui_language = UiLanguage::English;
+    capture(&app, 1320, 930, "api-spending-en")?;
+    app.settings.values.ui_language = UiLanguage::Ukrainian;
     app.tab = Tab::Graph;
     capture(&app, 1320, 840, "api-graph")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn knowledge_in_chat_graph_and_bilingual_editor() -> AppResult<()> {
+    use kb::Input;
+    let (e, selection) = fixture().await?;
+    let c = KnowledgeCollection {
+        id: KnowledgeBaseId(Uuid::now_v7()),
+        workspace_id: selection.project,
+        name: "Research notes".into(),
+        description: "Pilot · Q4".into(),
+        embedding: EmbeddingBackend::LocalOffline,
+        canvas_x: -340.,
+        canvas_y: 0.,
+        created_at: 1,
+    };
+    e.save_knowledge_base(&c).await?;
+    e.link_knowledge_agent(KnowledgeAgentLink {
+        collection_id: c.id,
+        agent_id: A,
+        top_k: 5,
+    })
+    .await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, selection).await?))));
+    let msg =
+        result_of(app.update(Msg::Kb(Input::FromChat(MessageId(Uuid::from_u128(10)))))).await?;
+    let _ = app.update(msg);
+    assert!(app.tab == Tab::Knowledge && app.kb.editing == Some(c.id));
+    let saved = result_of(app.update(Msg::Kb(Input::SaveMessage))).await?;
+    let _ = app.update(saved);
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, selection).await?))));
+    let loaded = result_of(app.update(Msg::Tab(Tab::Knowledge))).await?;
+    let _ = app.update(loaded);
+    assert_eq!(app.kb.docs.len(), 1);
+    let search = result_of(app.update(Msg::Kb(Input::Query("retention".into())))).await?;
+    let _ = app.update(search);
+    assert_eq!(app.kb.hits.len(), 1);
+    for (lang, suffix) in [(UiLanguage::English, "en"), (UiLanguage::Ukrainian, "uk")] {
+        app.settings.values.ui_language = lang;
+        app.tab = Tab::Knowledge;
+        capture(&app, 1320, 840, &format!("knowledge-{suffix}"))?;
+        render(&app, 1060, 690)?;
+        app.tab = Tab::Graph;
+        let _ = app.update(Msg::Kb(Input::Graph(c.id)));
+        let board = graph::Board::new(lang, &app.feed.data, &app.graph);
+        let cam = graph::Camera {
+            scale: 0.75,
+            pan: iced::Vector::new(112., 78.),
+        };
+        let pointer = cam.screen(board.kb_positions[&c.id] + iced::Vector::new(18., 18.));
+        assert_eq!(board.kb_hit(cam, pointer), Some(c.id));
+        capture(&app, 1320, 840, &format!("knowledge-graph-{suffix}"))?;
+        app.tab = Tab::Chats;
+        render(&app, 1060, 690)?;
+    }
+    let moved = result_of(app.update(Msg::Kb(Input::Move(c.id, Point::new(87., -13.))))).await?;
+    let _ = app.update(moved);
+    assert_eq!(e.list_knowledge_bases().await?[0].canvas_y, -13.);
     Ok(())
 }

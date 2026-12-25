@@ -165,6 +165,7 @@ pub fn shortcut(event: iced::Event, palette_open: bool) -> Option<Msg> {
             Code::Digit2 => Msg::Tab(Tab::Inbox),
             Code::Digit3 => Msg::Tab(Tab::Graph),
             Code::Digit5 => Msg::Tab(Tab::Plugins),
+            Code::Digit6 => Msg::Tab(Tab::Knowledge),
             Code::Digit4 => Msg::Tab(Tab::Logs),
             _ => return None,
         });

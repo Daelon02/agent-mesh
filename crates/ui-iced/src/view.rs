@@ -12,11 +12,13 @@ mod selectable;
 mod syntax;
 pub(crate) use inspector::InspectorTab;
 mod extensions;
+mod knowledge;
 mod model;
 mod preferences;
 mod rail;
 mod shell;
 mod surface;
+mod usage;
 use iced::{
     color,
     widget::{
@@ -592,6 +594,7 @@ impl App {
                 Tab::Settings => self.settings_view(),
                 Tab::Inbox => self.inbox(data),
                 Tab::Plugins => self.plugins_view(),
+                Tab::Knowledge => self.knowledge_view(),
                 Tab::Graph => self.graph_view(),
                 Tab::Chats => {
                     let mut panes = row![].spacing(1).height(Fill);
@@ -1321,6 +1324,9 @@ impl App {
                             d.selection.split.is_some(),
                         ));
                     }
+                    if let Some(usage) = d.api_usage.get(&m.id) {
+                        body = body.push(container(usage::receipt(lang, *usage)).width(Fill));
+                    }
                     let links = d.links.get(&m.id).map(Vec::as_slice).unwrap_or_default();
                     let mut badges = row![].spacing(5);
 
@@ -1347,6 +1353,12 @@ impl App {
                         badges = badges.push(note(lang.tr("← Source removed")));
                     }
                     if m.role == MessageRole::Assistant {
+                        if !m.content.trim().is_empty() {
+                            badges = badges.push(message_action(
+                                lang.tr("Save to KB").into(),
+                                Msg::Kb(kb::Input::FromChat(m.id)),
+                            ));
+                        }
                         for e in &outgoing {
                             if !delivered.contains(&e.id) {
                                 badges = badges.push(message_action(
@@ -1745,21 +1757,25 @@ impl App {
         }
         use mission::Panel;
         let activity = self.mission.panel == Panel::Activity;
+        let knowledge = self.mission.panel == Panel::Knowledge;
         let count = self.mission.count(&d.graph, mission::Filter::All);
         let switch = row![
             tab(
                 lang.tr("Connections"),
                 Msg::GraphPanel(Panel::Connections),
-                !activity
+                !activity && !knowledge
             ),
             tab(
                 &localized!(lang, "Inbox · {count}", "Вхідні · {count}"),
                 Msg::GraphPanel(Panel::Activity),
                 activity
-            )
+            ),
+            tab("KB", Msg::GraphPanel(Panel::Knowledge), knowledge)
         ]
         .spacing(4);
-        let content: Ui<'_> = if activity {
+        let content: Ui<'_> = if knowledge {
+            self.knowledge_panel()
+        } else if activity {
             self.activity_panel(d, true)
         } else {
             scrollable(container(side).width(Fill).padding(16))
@@ -1767,7 +1783,7 @@ impl App {
                 .into()
         };
         let board = graph::Board::new(lang, d, g);
-        let stage: Ui<'_> = if board.positions.is_empty() {
+        let stage: Ui<'_> = if board.positions.is_empty() && board.kb_positions.is_empty() {
             empty(
                 lang.tr("No agents"),
                 lang.tr("Add agents in Chats to connect them here."),

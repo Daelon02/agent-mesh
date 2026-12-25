@@ -5,6 +5,7 @@ mod api;
 pub use api::ApiServiceStatus;
 mod catalog;
 mod drafts;
+mod kb;
 pub use drafts::{DraftKey, DraftVersion};
 mod events;
 mod plugins;

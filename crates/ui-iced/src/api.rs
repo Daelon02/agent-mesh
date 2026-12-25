@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 #[derive(Clone)]
 pub enum Input {
     Load,
+    Spending(Uuid, Result<HashMap<ApiServiceId, ApiSpending>, String>),
     Open,
     Edit(Option<ApiServiceId>),
     Name(String),
@@ -37,6 +38,7 @@ pub struct State {
     pub vendor: Option<ApiVendor>,
     pub base: String,
     pub key: Zeroizing<String>,
+    stats_request: Option<Uuid>,
     pub busy: bool,
     pub confirm: bool,
 }
@@ -61,6 +63,7 @@ impl State {
         let profiles = std::mem::take(&mut self.profiles);
         *self = Self {
             profiles,
+            stats_request: self.stats_request,
             ..Self::default()
         };
         if let Some(s) = self.profiles.iter().find(|s| Some(s.config.id) == id) {
@@ -99,6 +102,20 @@ impl State {
 }
 
 impl App {
+    pub fn refresh_spending(&mut self) -> Task<Msg> {
+        if self.tab != Tab::Settings || self.settings.section != settings::Section::Api {
+            return Task::none();
+        }
+        let Some(engine) = self.engine.clone() else {
+            return Task::none();
+        };
+        let request = Uuid::now_v7();
+        self.api.stats_request = Some(request);
+        Task::perform(
+            async move { engine.api_spending().await.map_err(error) },
+            move |r| Msg::Api(Input::Spending(request, r)),
+        )
+    }
     pub fn api_update(&mut self, input: Input) -> Task<Msg> {
         use Input::*;
         let state = &mut self.api;
@@ -138,14 +155,29 @@ impl App {
                     }
                 }
             }
+            Spending(id, reply) => {
+                if state.stats_request == Some(id) {
+                    state.stats_request = None;
+                    match reply {
+                        Ok(stats) => {
+                            for p in &mut state.profiles {
+                                p.spending = stats.get(&p.config.id).copied().unwrap_or_default()
+                            }
+                        }
+                        Err(e) => self.notice = Some((e, true)),
+                    }
+                }
+            }
             KeyFailed(config, message) => {
                 // Metadata was saved before the keyring failed. Retain the ID
                 // for a retry, and discard any stale status from the old URL.
                 state.busy = false;
                 let id = config.id;
+                let spending = state.selected().map(|p| p.spending).unwrap_or_default();
                 state.profiles.retain(|p| p.config.id != id);
                 state.profiles.push(ApiServiceStatus {
                     config,
+                    spending,
                     configured: false,
                     models: Vec::new(),
                 });

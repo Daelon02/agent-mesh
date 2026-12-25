@@ -107,6 +107,7 @@ pub struct Data {
     pub draft_previews: HashMap<ChatId, String>,
     pub restored: HashMap<ChatId, ChatDraft>,
     pub versions: HashMap<ChatId, orchestrator::DraftVersion>,
+    pub api_usage: HashMap<MessageId, ApiUsage>,
     pub history: HashMap<ChatId, Vec<Arc<ChatMessage>>>,
     pub attachments: HashMap<MessageId, Vec<crate::attachments::Card>>,
     pub code: HashMap<MessageId, Vec<(String, Arc<str>)>>,
@@ -408,6 +409,7 @@ impl Data {
                         .map(Arc::new)
                         .collect(),
                 );
+                data.api_usage.extend(engine.chat_usage(id).await?);
                 // Index the loaded histories once per snapshot, outside the frame loop.
                 for message in &data.history[&id] {
                     let blocks = crate::view::markdown::code_blocks(&message.content);

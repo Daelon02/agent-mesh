@@ -119,6 +119,7 @@ impl AgentProvider for Codex {
             return Err(failed("codex exec failed"));
         }
         Ok(StreamOutput {
+            api_usage: None,
             full_text: full_text.ok_or_else(|| failed("no Codex text"))?,
             external_thread_id: None,
         })

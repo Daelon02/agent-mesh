@@ -1,0 +1,24 @@
+[package]
+name = "knowledge"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+core-domain.workspace = true
+api-services.workspace = true
+attachment-codec.workspace = true
+async-trait.workspace = true
+sha2.workspace = true
+storage.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+tokio-util.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+axum.workspace = true
+zip.workspace = true
+tempfile.workspace = true
