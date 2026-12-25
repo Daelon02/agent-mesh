@@ -25,7 +25,7 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: debuginfo
       CARGO_INCREMENTAL: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - if: runner.os == 'Linux'
