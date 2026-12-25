@@ -12,6 +12,7 @@ mod import;
 mod limits;
 mod mission;
 mod palette;
+mod plugins;
 mod remote;
 mod settings;
 #[cfg(test)]
@@ -60,10 +61,12 @@ enum Tab {
     Inbox,
     Graph,
     Logs,
+    Plugins,
     Settings,
 }
 #[derive(Clone)]
 enum Msg {
+    Plugin(plugins::Input),
     CloseRequested(iced::window::Id),
     SaveDrafts,
     DraftsSaved(Vec<drafts::Failure>),
@@ -177,6 +180,7 @@ struct App {
     mission: mission::Mission,
     palette: Option<palette::Palette>,
     path: PathBuf,
+    plugins: plugins::State,
     engine: Option<MeshOrchestrator>,
     tab: Tab,
     feed: Feed,
@@ -229,6 +233,7 @@ impl App {
             mission: Default::default(),
             palette: None,
             path,
+            plugins: plugins::State::default(),
             engine: None,
             tab: Tab::Chats,
             feed: Feed::default(),
@@ -497,6 +502,7 @@ impl App {
             self.agent_menu = None;
         }
         match msg {
+            Msg::Plugin(input) => return self.plugin_update(input),
             Msg::CloseRequested(id) => self.autosave.close(id),
             Msg::SaveDrafts => return self.save_drafts(),
             Msg::DraftsSaved(failed) => return self.drafts_saved(failed),
@@ -515,10 +521,16 @@ impl App {
                 self.remote = remote::State::new(settings.remote_control);
                 self.settings = settings::State::new(settings);
                 self.engine = Some(e);
-                if mode != RemoteAccessMode::Disabled {
-                    return Task::batch([self.reload(), self.remote_update(remote::Input::Apply)]);
-                }
-                return self.reload();
+                let remote = if mode != RemoteAccessMode::Disabled {
+                    self.remote_update(remote::Input::Apply)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([
+                    self.reload(),
+                    remote,
+                    self.plugin_update(plugins::Input::Load),
+                ]);
             }
             Msg::Retry => {
                 self.autosave.retry();
@@ -716,6 +728,10 @@ impl App {
             Msg::CloseNotice => self.notice = None,
             Msg::Tab(tab) => {
                 self.tab = tab;
+                self.plugins.secrets.clear();
+                if tab == Tab::Plugins {
+                    return self.plugin_update(plugins::Input::Load);
+                }
                 self.notice = None;
                 if tab == Tab::Settings {
                     return self.settings_diagnostics();

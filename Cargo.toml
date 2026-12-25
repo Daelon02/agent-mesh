@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/mcp",
     "crates/attachment-codec",
     "crates/core-domain",
     "crates/telemetry",
@@ -23,6 +24,9 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+mcp = { path = "crates/mcp" }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+serde_yaml_ng = "0.10"
 rcgen = { version = "0.14.12", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }
 rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["std", "zeroize"] }

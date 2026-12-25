@@ -6,7 +6,11 @@ pub mod chrome_cdp;
 mod desktop;
 pub mod oauth;
 pub mod subscription;
+mod tools;
+#[cfg(feature = "live-mcp")]
+pub use tools::Bridge as LiveBridge;
 mod transport;
+pub use tools::{ToolHost, ToolSpec, MAX_TOOL_ROUNDS};
 pub mod usage;
 
 use async_trait::async_trait;
@@ -22,6 +26,8 @@ pub use transport::{
 #[derive(Serialize, Deserialize)]
 pub struct ChatRequest {
     pub prompt: String,
+    #[serde(skip)]
+    pub tools: Option<std::sync::Arc<dyn ToolHost>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<attachments::ImageInput>,
     /// Completed turns and imported context for a new session.
@@ -63,6 +69,7 @@ impl ChatRequest {
     pub fn new(prompt: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
+            tools: None,
             images: Vec::new(),
             history: Vec::new(),
             system_prompt: None,

@@ -97,8 +97,11 @@ fn descriptor(kind: ProviderKind, id: &str, label: &str) -> ModelDescriptor {
 // After binding, each vendor resumes its own thread without duplicating history.
 fn prompt(req: &ChatRequest) -> String {
     use std::fmt::Write;
-    let mut result =
-        String::from("Reply to this chat using text only. Do not run tools or change files.\n");
+    let mut result = String::from(if req.tools.is_some() {
+        "Use only the supplied mesh MCP tools when needed.\n"
+    } else {
+        "Reply to this chat using text only. Do not run tools or change files.\n"
+    });
     if let Some(system) = &req.system_prompt {
         let _ = writeln!(result, "{system}");
     }
@@ -210,4 +213,18 @@ pub async fn installed(root: &Path, kind: ProviderKind) -> bool {
         return false;
     };
     matches!(process::discover(kind, &managed, None).await, Ok(Some(_)))
+}
+pub(crate) async fn agy_with_tools(
+    exe: &Path,
+    dir: &Path,
+    req: &ChatRequest,
+    cancel: &CancellationToken,
+) -> AppResult<StreamOutput> {
+    let client = Client {
+        kind: ProviderKind::Gemini,
+        dir: dir.to_owned(),
+        binary: Some(exe.to_owned()),
+        managed: exe.to_owned(),
+    };
+    client.gemini_reply(req, cancel).await
 }

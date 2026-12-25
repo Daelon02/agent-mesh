@@ -9,12 +9,14 @@ workspace = true
 [features]
 chrome-smoke = []
 usage-smoke = []
+live-mcp = []
 
 [[test]]
 name = "subscription_clients"
 harness = false
 
 [dependencies]
+axum.workspace = true
 tempfile.workspace = true
 base64.workspace = true
 getrandom.workspace = true

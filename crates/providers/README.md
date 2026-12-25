@@ -16,7 +16,7 @@ ChatGPT використовує [OAuth 2.0 + PKCE](OAUTH.md). Окремий п
 | Claude | [Claude Code](https://code.claude.com/docs/en/setup), команда `claude` | `AGENT_MESH_CLAUDE_PATH` |
 
 За натисканням **Login** Agent Mesh спочатку перевіряє явно заданий шлях,
-потім `<app_data>/bin`, `~/.local/bin`, для Google також `~/.antigravity/bin`,
+потім `<app_data>/bin`, `~/.local/bin`, для Google також `~/.antigravity/bin` і `~/.gemini/bin`,
 далі PATH. Явний шлях має бути абсолютним і вказувати на нативний клієнт.
 Якщо він неправильний, виправте або приберіть змінну. У Windows потрібні
 `agy.exe` та `claude.exe`. Antigravity IDE може не містити `agy`.
@@ -39,10 +39,14 @@ ChatGPT використовує [OAuth 2.0 + PKCE](OAUTH.md). Окремий п
   Для входу використовується `authenticate` з методом `oauth-personal`. Виберіть
   особистий план. Під час перевірки сесії виконуються `agy login --status` та
   [квота Gemini в agy usage](https://antigravity.google/docs/cli/commands/usage/).
-  Якщо CLI змінила формат звіту й перевірка не пройшла, генерацію заблоковано.
+  Якщо CLI повертає код 2 для команди входу, застосунок перевіряє ідентифікатор
+  особистого плану Google AI Pro або Ultra в метаданих нової сесії ACP.
+  За відсутності підтвердженого плану генерацію заблоковано.
   Вимкнено `useG1Credits` для цього запуску. Перевірте налаштування
   [AI credit overages](https://antigravity.google/docs/plans/) у власному акаунті.
-  Запити ACP на виконання інструментів відхиляються.
+  Дозвіл ACP на один виклик стосується лише інструмента локального мосту
+  поточної сесії. Далі оркестратор перевіряє прив’язку й політику Inbox.
+  Дозволи на термінал і файлові операції через ACP відхиляються.
 - **Claude** виконує `claude auth login` і перевіряє `claude auth status`.
   Агент приймає лише підтверджений особистий план Claude. Каталог моделей
   надходить під час ініціалізації потоку `stream-json`. Ключі API та альтернативні

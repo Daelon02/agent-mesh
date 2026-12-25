@@ -128,6 +128,7 @@ impl Event {
         protocol: WireProtocol,
         req: &ChatRequest,
         out: &mut StreamOutput,
+        calls: &mut super::tools::Calls,
     ) -> AppResult<bool> {
         if self.data.is_empty() {
             return Ok(false);
@@ -142,6 +143,9 @@ impl Event {
             || matches!(kind, "response.failed" | "response.incomplete" | "error")
         {
             return Err(failure("Generation failed"));
+        }
+        if req.tools.is_some() {
+            calls.observe(protocol, kind, &v)?;
         }
         let mut delta = String::new();
         let done = match protocol {
@@ -189,7 +193,7 @@ impl Event {
                 ) {
                     return Err(failure("Incomplete completion"));
                 }
-                choice["finish_reason"] == "stop"
+                choice["finish_reason"] == "stop" || choice["finish_reason"] == "tool_calls"
             }
             GeminiGenerateContent => {
                 let candidate = &v["candidates"][0];
@@ -232,6 +236,7 @@ pub(super) async fn read(
     protocol: WireProtocol,
     req: &ChatRequest,
     mut response: Response,
+    calls: &mut super::tools::Calls,
 ) -> AppResult<StreamOutput> {
     let mut out = StreamOutput::start(req);
     let mut line = Vec::new();
@@ -250,8 +255,8 @@ pub(super) async fn read(
                 continue;
             };
             if raw.is_empty() || raw == b"\r" {
-                if event.emit(protocol, req, &mut out).await? {
-                    return out.finish(req).await;
+                if event.emit(protocol, req, &mut out, calls).await? {
+                    return Ok(out);
                 }
                 event = Event::default();
             } else {

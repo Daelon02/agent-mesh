@@ -37,6 +37,11 @@ enum Model {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
     #[serde(alias = "thread")]
     ExternalThreadBound {
         #[serde(alias = "conversation_id")]
@@ -185,60 +190,94 @@ impl Desktop {
                 .push(id)
                 .push("messages");
         }
-        let mut response = checked(
-            self.client
-                .post(url)
-                .header("Accept", "application/x-ndjson, text/event-stream")
-                .json(request)
-                .send()
-                .await,
-        )?;
+        let mut body =
+            serde_json::to_value(request).map_err(|_| failure("Invalid bridge request"))?;
+        if let Some(host) = &request.tools {
+            body["tools"]=serde_json::json!(host.tools().iter().map(|t|serde_json::json!({"name":t.name,"description":t.description,"inputSchema":t.schema})).collect::<Vec<_>>());
+        }
         let mut output = StreamOutput::start(request);
-        let mut line = Vec::new();
-        // HTTP chunks may split a UTF-8 character, or contain many records.
-        loop {
-            let data = response
-                .chunk()
-                .await
-                .map_err(|_| failure("desktop stream interrupted"))?;
-            let bytes = data.as_deref().unwrap_or(b"\n");
-            for part in bytes.split_inclusive(|&b| b == b'\n') {
-                if line.len() + part.len() > MAX_FRAME {
-                    return Err(failure("oversized stream frame"));
-                }
-                line.extend_from_slice(part);
-                if part.last() != Some(&b'\n') {
-                    continue;
-                }
-                let event = parse_line(&line)?;
-                line.clear();
-                match event {
-                    None => continue,
-                    Some(Frame::ExternalThreadBound { external_thread_id }) => {
-                        output.bind(request, external_thread_id).await?
+        'turn: for round in 0..=crate::MAX_TOOL_ROUNDS {
+            let mut response = checked(
+                self.client
+                    .post(url.clone())
+                    .header("Accept", "application/x-ndjson, text/event-stream")
+                    .json(&body)
+                    .send()
+                    .await,
+            )?;
+
+            let mut line = Vec::new();
+            // HTTP chunks may split a UTF-8 character, or contain many records.
+            loop {
+                let data = response
+                    .chunk()
+                    .await
+                    .map_err(|_| failure("desktop stream interrupted"))?;
+                let bytes = data.as_deref().unwrap_or(b"\n");
+                for part in bytes.split_inclusive(|&b| b == b'\n') {
+                    if line.len() + part.len() > MAX_FRAME {
+                        return Err(failure("oversized stream frame"));
                     }
-                    Some(Frame::Delta { text }) => {
-                        if output.full_text.len() + text.len() > MAX_RESPONSE {
-                            return Err(failure("reply too large"));
-                        }
-                        output.delta(request, text).await?;
+                    line.extend_from_slice(part);
+                    if part.last() != Some(&b'\n') {
+                        continue;
                     }
-                    Some(Frame::Done { full_text }) => {
-                        if let Some(text) = full_text {
-                            output.full_text = text;
+                    let event = parse_line(&line)?;
+                    line.clear();
+                    match event {
+                        None => continue,
+                        Some(Frame::ExternalThreadBound { external_thread_id }) => {
+                            output.bind(request, external_thread_id).await?
                         }
-                        if output.external_thread_id.is_none() {
-                            return Err(failure("desktop bridge did not bind a thread"));
+                        Some(Frame::Delta { text }) => {
+                            if output.full_text.len() + text.len() > MAX_RESPONSE {
+                                return Err(failure("reply too large"));
+                            }
+                            output.delta(request, text).await?;
                         }
-                        return output.finish(request).await;
+                        Some(Frame::Done { full_text }) => {
+                            if let Some(text) = full_text {
+                                output.full_text = text;
+                            }
+                            if output.external_thread_id.is_none() {
+                                return Err(failure("desktop bridge did not bind a thread"));
+                            }
+                            return output.finish(request).await;
+                        }
+                        Some(Frame::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        }) => {
+                            if round >= crate::MAX_TOOL_ROUNDS {
+                                return Err(failure("MCP tool round limit reached"));
+                            }
+                            let host = request
+                                .tools
+                                .as_deref()
+                                .ok_or_else(|| failure("Unexpected tool request"))?;
+                            let result = host.call(&name, arguments).await?;
+                            let mut results = body["tool_results"].take();
+                            if !results.is_array() {
+                                results = serde_json::json!([])
+                            }
+                            if let Some(items) = results.as_array_mut() {
+                                items.push(serde_json::json!({"id":id,"result":result}));
+                            }
+                            body["tool_results"] = results;
+                            body["external_thread_id"] =
+                                serde_json::json!(output.external_thread_id);
+                            continue 'turn;
+                        }
+                        Some(Frame::Error) => return Err(failure("desktop generation failed")),
                     }
-                    Some(Frame::Error) => return Err(failure("desktop generation failed")),
                 }
-            }
-            if data.is_none() {
-                return Err(failure("desktop stream ended before done"));
+                if data.is_none() {
+                    return Err(failure("desktop stream ended before done"));
+                }
             }
         }
+        Err(failure("MCP tool round limit reached"))
     }
 }
 

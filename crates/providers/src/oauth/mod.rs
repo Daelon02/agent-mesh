@@ -4,6 +4,7 @@ mod config;
 mod flow;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod wire;
 
 use crate::{
@@ -104,17 +105,30 @@ impl OAuthProvider {
     async fn stream(&self, req: ChatRequest) -> AppResult<StreamOutput> {
         req.validate()?;
         let cfg = self.flow.config().await?;
-        let (url, body) = wire::payload(&cfg, &req)?;
-        let response = self
-            .send(&cfg, || {
-                self.flow
-                    .client
-                    .post(url.clone())
-                    .header("accept", "text/event-stream")
-                    .json(&body)
-            })
-            .await?;
-        wire::read(cfg.protocol, &req, response).await
+        let (url, mut body) = wire::payload(&cfg, &req)?;
+        tools::declare(cfg.protocol, &req, &mut body);
+        for round in 0..=crate::MAX_TOOL_ROUNDS {
+            let response = self
+                .send(&cfg, || {
+                    self.flow
+                        .client
+                        .post(url.clone())
+                        .header("accept", "text/event-stream")
+                        .json(&body)
+                })
+                .await?;
+            let mut calls = tools::Calls::default();
+            let output = wire::read(cfg.protocol, &req, response, &mut calls).await?;
+            if !calls.pending(cfg.protocol) {
+                return output.finish(&req).await;
+            }
+            let host = req
+                .tools
+                .as_deref()
+                .ok_or_else(|| failure("Unexpected tool request"))?;
+            calls.append(cfg.protocol, host, &mut body, round).await?;
+        }
+        Err(failure("MCP tool round limit reached"))
     }
 }
 

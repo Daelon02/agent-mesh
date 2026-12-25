@@ -96,6 +96,7 @@ pub(super) async fn discover(
         dirs.push(home.join(".local/bin"));
         if name == "agy" {
             dirs.push(home.join(".antigravity/bin"));
+            dirs.push(home.join(".gemini/bin"));
         }
     }
     if let Some(path) = env::var_os("PATH") {

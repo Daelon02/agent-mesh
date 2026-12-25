@@ -58,8 +58,17 @@ impl App {
         let lang = self.language();
         let mission = &self.mission;
         let filter = mission.filter;
+        let tools = self.tool_requests();
+        let count_for = |kind: Filter| {
+            mission.count(&d.graph, kind)
+                + if kind.includes(Filter::Approvals) {
+                    tools.len()
+                } else {
+                    0
+                }
+        };
         let pill = |label: &str, kind| {
-            let count = mission.count(&d.graph, kind);
+            let count = count_for(kind);
             let selected = filter == kind;
             let bg = if selected { LINE } else { Color::TRANSPARENT };
             let fg = if selected { TEXT } else { MUTED };
@@ -99,6 +108,35 @@ impl App {
         let mut cards = column![].spacing(10).width(Fill);
         let padding = if compact { 12 } else { 16 };
         if filter.includes(Filter::Approvals) {
+            for call in &tools {
+                let decision = |yes| Msg::Plugin(plugins::Input::Decide(call.id, yes));
+                cards = cards.push(
+                    container(
+                        column![
+                            text(lang.tr("Pending Approval")).size(12).color(AMBER),
+                            title(short(&call.label, 72), 15),
+                            note(chat_title(lang, d, call.chat, compact)),
+                            preview(&call.fields.join(", ")),
+                            row![
+                                small(lang.tr("Approve Tool"), BG, ACCENT, decision(true)),
+                                small(lang.tr("Reject Tool"), RED, RAISED, decision(false)),
+                                small(
+                                    lang.tr("Open Chat"),
+                                    TEXT,
+                                    RAISED,
+                                    Msg::ChooseChat(call.chat)
+                                )
+                            ]
+                            .spacing(6)
+                            .wrap()
+                        ]
+                        .spacing(8)
+                        .width(Fill),
+                    )
+                    .padding(padding)
+                    .style(|_| panel(PANEL)),
+                );
+            }
             for p in &d.graph.pending_approvals {
                 let source = p.source_message_id;
                 let edge = p.edge_id;
@@ -222,7 +260,7 @@ impl App {
                 );
             }
         }
-        if mission.count(&d.graph, filter) == 0 {
+        if count_for(filter) == 0 {
             let label = match filter {
                 Filter::All => lang.tr("All caught up"),
                 Filter::Approvals => lang.tr("No pending approvals"),

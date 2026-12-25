@@ -15,3 +15,5 @@ pub use ids::*;
 pub use model::*;
 pub use settings::*;
 pub use state::*;
+mod plugins;
+pub use plugins::*;

@@ -884,3 +884,160 @@ async fn global_instructions_precede_agent_prompt_for_direct_and_forwarded_reque
     assert_eq!(e.get_agent(A).await?.system_prompt, "instruction");
     Ok(())
 }
+#[tokio::test]
+async fn plugin_permissions_skills_and_cancellation() -> AppResult<()> {
+    use axum::{extract::State, routing::post, Json, Router};
+    use orchestrator::PluginChange as Change;
+    use serde_json::{json, Value};
+    use std::sync::{atomic::AtomicUsize, Arc};
+    use uuid::Uuid;
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let count = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/",
+            post(
+                |State(count): State<Arc<AtomicUsize>>, Json(v): Json<Value>| async move {
+                    let result = match v["method"].as_str() {
+                        Some("initialize") => json!({"protocolVersion":"2025-06-18"}),
+                        Some("tools/list") => {
+                            json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]})
+                        }
+                        Some("tools/call") => {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            json!({"content":[]})
+                        }
+                        _ => json!({}),
+                    };
+                    Json(json!({"jsonrpc":"2.0","id":v["id"],"result":result}))
+                },
+            ),
+        )
+        .with_state(count.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let server_id = McpServerId(Uuid::now_v7());
+    let skill_id = SkillId(Uuid::now_v7());
+    e.change_plugin(Change::Server(McpServerConfig {
+        id: server_id,
+        name: "docs".into(),
+        description: String::new(),
+        transport: McpTransport::Http {
+            url,
+            auth_secret_key: None,
+        },
+    }))
+    .await?;
+    e.change_plugin(Change::Skill(SkillRecord {
+        id: skill_id,
+        name: "Review".into(),
+        body: "Read examples".into(),
+        source: "local".into(),
+        description: String::new(),
+    }))
+    .await?;
+    let skill = |model| {
+        Change::SkillBind(AgentSkillBinding {
+            agent_id: A,
+            skill_id,
+            model,
+        })
+    };
+    e.change_plugin(skill(None)).await?;
+    let bind = |policy, model| {
+        Change::Bind(AgentMcpBinding {
+            agent_id: A,
+            server_id,
+            model,
+            policy,
+        })
+    };
+    e.change_plugin(bind(McpApprovalPolicy::Auto, None)).await?;
+    mesh.send("auto").await?;
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(mesh.probe.calls.lock().await[0]
+        .system
+        .as_ref()
+        .is_some_and(|s| s.contains("Read examples")));
+    e.change_plugin(bind(McpApprovalPolicy::AskInInbox, None))
+        .await?;
+    for decision in [Some(true), Some(false), None] {
+        let mut rx = e.subscribe();
+        e.send_user_message(mesh.chat, "ask").await?;
+        let call = tokio::time::timeout(LIMIT, async {
+            loop {
+                if let Ok(Event::ToolApprovalRequested { call }) = rx.recv().await {
+                    break call;
+                }
+            }
+        })
+        .await
+        .map_err(|_| AppError::Validation("missing approval".into()))?;
+        assert_eq!(call.label, "docs.lookup");
+        assert_eq!(call.fields, ["query"]);
+        assert_eq!(e.mcp().pending().len(), 1);
+        if let Some(allow) = decision {
+            e.mcp().decide(call.id, allow)?;
+            assert!(e.mcp().decide(call.id, true).is_err())
+        } else {
+            e.cancel_run(mesh.chat).await?;
+        }
+        mesh.idle().await?;
+        assert!(e.mcp().pending().is_empty());
+    }
+    let other = Some(ModelId("other".into()));
+    e.change_plugin(skill(other.clone())).await?;
+    e.change_plugin(bind(McpApprovalPolicy::Auto, other))
+        .await?;
+    mesh.send("isolated").await?;
+    assert!(!mesh
+        .probe
+        .calls
+        .lock()
+        .await
+        .last()
+        .and_then(|c| c.system.as_ref())
+        .is_some_and(|s| s.contains("Read examples")));
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+#[tokio::test]
+async fn changed_mcp_endpoint_does_not_reuse_auth_or_bindings() -> AppResult<()> {
+    use orchestrator::PluginChange as Change;
+    let mesh = Mesh::new().await?;
+    let id = McpServerId(A.0);
+    let key = format!("mcp_{id}_bearer");
+    let mut cfg = McpServerConfig {
+        id,
+        name: "docs".into(),
+        description: String::new(),
+        transport: McpTransport::Http {
+            url: "https://example.org/mcp".into(),
+            auth_secret_key: Some(key.clone()),
+        },
+    };
+    let e = &mesh.engine;
+    e.change_plugin(Change::Server(cfg.clone())).await?;
+    e.mcp()
+        .save_secret(&cfg, key.clone(), uuid::Uuid::now_v7().to_string())
+        .await?;
+    e.change_plugin(Change::Bind(AgentMcpBinding {
+        agent_id: A,
+        server_id: id,
+        policy: McpApprovalPolicy::Auto,
+        model: None,
+    }))
+    .await?;
+    assert!(e.plugins().await?.configured.contains(&key));
+    if let McpTransport::Http { url, .. } = &mut cfg.transport {
+        *url = "https://example.com/mcp".into();
+    }
+    e.change_plugin(Change::Server(cfg)).await?;
+    let cat = e.plugins().await?;
+    assert!(!cat.configured.contains(&key) && cat.bindings.is_empty());
+    Ok(())
+}

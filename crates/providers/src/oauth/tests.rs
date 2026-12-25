@@ -649,3 +649,52 @@ async fn chatgpt_does_not_request_quota_metadata() -> TestResult {
     assert!(f.provider.usage().await?.empty());
     Ok(())
 }
+#[tokio::test]
+async fn responses_sse_tool_call_continues_until_final_text() -> TestResult {
+    struct Search;
+    #[async_trait::async_trait]
+    impl crate::ToolHost for Search {
+        fn tools(&self) -> Vec<crate::ToolSpec> {
+            vec![crate::ToolSpec {
+                name: "search_docs".into(),
+                description: "search".into(),
+                schema: json!({"type":"object"}),
+            }]
+        }
+        async fn call(&self, name: &str, args: Value) -> AppResult<Value> {
+            assert_eq!(name, "search_docs");
+            assert_eq!(args, json!({"n":1}));
+            Ok(json!({"content":[{"type":"text","text":"found a reference"}]}))
+        }
+    }
+    let f = Fixture::new(OpenAiResponses).await?;
+    f.login(3600).await?;
+    let mock = async {
+        let start = f.receive().await?;
+        let body: Value = serde_json::from_slice(&start.body)?;
+        assert_eq!(body["tools"][0]["name"], "search_docs");
+        let tool = json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call_1","name":"search_docs","arguments":"{\"n\":1}"}]}});
+        start.reply("200 OK", &format!("data: {tool}\n\n")).await?;
+        let continuation = f.receive().await?;
+        let body: Value = serde_json::from_slice(&continuation.body)?;
+        assert!(body["input"]
+            .as_array()
+            .and_then(|a| a.last())
+            .is_some_and(|v| v["type"] == "function_call_output"
+                && v["call_id"] == "call_1"
+                && v["output"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("found a reference"))));
+        continuation.reply("200 OK","data: {\"type\":\"response.output_text.delta\",\"delta\":\"complete\"}\n\ndata: {\"type\":\"response.completed\"}\n\n").await?;
+        TestResult::Ok(())
+    };
+    let mut req = chat();
+    req.tools = Some(std::sync::Arc::new(Search));
+    let (a, b) = timeout(Duration::from_secs(6), async {
+        tokio::join!(mock, f.provider.stream_reply(req, CancellationToken::new()))
+    })
+    .await?;
+    a?;
+    assert_eq!(b?.full_text, "complete");
+    Ok(())
+}

@@ -476,6 +476,7 @@ pub struct Draft {
     pub started: Instant,
     pub received: String,
     cursor: Reveal,
+    pub tools: Vec<(String, bool)>,
     stages: Vec<ReplyStage>,
 }
 impl Draft {
@@ -489,6 +490,7 @@ impl Draft {
             started: Instant::now(),
             received: String::new(),
             cursor: Reveal::default(),
+            tools: vec![],
             stages: vec![ReplyStage::Preparing],
         }
     }
@@ -504,6 +506,7 @@ impl Draft {
 }
 
 pub struct Completion {
+    pub tools: Vec<(String, bool)>,
     pub elapsed: Duration,
     pub stages: Vec<ReplyStage>,
     pub expanded: bool,
@@ -608,7 +611,17 @@ impl Feed {
                     .progress(stage);
                 return false;
             }
-            Some(Event::LoginProgress { .. }) => return false,
+            Some(Event::ToolFinished { call, success }) => {
+                self.drafts
+                    .entry(call.run)
+                    .or_insert_with(|| Draft::new(call.chat))
+                    .tools
+                    .push((call.label, success));
+                return false;
+            }
+            Some(Event::ToolApprovalRequested { .. } | Event::LoginProgress { .. }) => {
+                return false
+            }
             Some(Event::MessageDelta {
                 chat_id,
                 run_id,
@@ -634,6 +647,7 @@ impl Feed {
                         .entry(message.id)
                         .or_insert_with(|| Completion {
                             elapsed: draft.started.elapsed(),
+                            tools: draft.tools.clone(),
                             stages: draft.stages.clone(),
                             expanded: false,
                         });

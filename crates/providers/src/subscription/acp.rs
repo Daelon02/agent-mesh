@@ -14,6 +14,7 @@ struct Acp {
     pipe: Pipe,
     next: u64,
     init: Value,
+    bridge_name: String,
 }
 impl Client {
     pub(super) async fn agy(&self) -> AppResult<Command> {
@@ -28,6 +29,22 @@ impl Client {
         )
         .await
         .map_err(|_| failure("Antigravity login status timed out"))??;
+        // Some ACP clients (including agy 1.5.16) have no login or usage
+        // subcommands. Only accept an explicit personal tier in this case.
+        if status.code() == Some(2) {
+            return timeout(Duration::from_secs(30), async {
+                let mut acp = self.acp().await?;
+                let (_, session) = self.session(&mut acp, None, None).await?;
+                acp.pipe.stop().await;
+                if personal_tier(&session) {
+                    Ok(())
+                } else {
+                    Err(auth("Cannot verify personal Antigravity subscription"))
+                }
+            })
+            .await
+            .map_err(|_| failure("Antigravity account check timed out"))?;
+        }
         if !status.success() {
             return Err(auth(
                 "Use Login with a personal Google account in Antigravity.",
@@ -70,6 +87,7 @@ impl Client {
             pipe,
             next: 0,
             init: Value::Null,
+            bridge_name: format!("mesh{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
         };
         acp.init = acp
             .call(
@@ -105,9 +123,17 @@ impl Client {
         acp.pipe.stop().await;
         Ok(())
     }
-    async fn session(&self, acp: &mut Acp, id: Option<&str>) -> AppResult<(String, Value)> {
+    async fn session(
+        &self,
+        acp: &mut Acp,
+        id: Option<&str>,
+        bridge: Option<&crate::tools::Bridge>,
+    ) -> AppResult<(String, Value)> {
         let cwd = std::path::absolute(&self.dir)?;
         let mut params = json!({"cwd":cwd,"mcpServers":[]});
+        if let Some(b) = bridge {
+            params["mcpServers"] = json!([{"name":acp.bridge_name,"type":"http","url":b.url,"headers":[{"name":"Authorization","value":b.auth}]}]);
+        }
         let method = if let Some(id) = id {
             params["sessionId"] = json!(id);
             if acp.init["agentCapabilities"]["sessionCapabilities"]["resume"].is_object() {
@@ -136,7 +162,7 @@ impl Client {
     }
     pub(super) async fn gemini_models(&self) -> AppResult<Vec<ModelDescriptor>> {
         let mut acp = self.acp().await?;
-        let (_, session) = self.session(&mut acp, None).await?;
+        let (_, session) = self.session(&mut acp, None, None).await?;
         let list = models(&session)?;
         acp.pipe.stop().await;
         Ok(list)
@@ -147,10 +173,11 @@ impl Client {
         req: &ChatRequest,
         cancel: &CancellationToken,
     ) -> AppResult<StreamOutput> {
+        let bridge = crate::tools::Bridge::open(req).await?;
         let (mut acp, id, session) = cancellable(cancel, async {
             let mut acp = self.acp().await?;
             let (id, session) = self
-                .session(&mut acp, req.external_thread_id.as_deref())
+                .session(&mut acp, req.external_thread_id.as_deref(), bridge.as_ref())
                 .await?;
             Ok((acp, id, session))
         })
@@ -252,9 +279,18 @@ impl Acp {
             }
             if let Some(name) = msg["method"].as_str() {
                 if let Some(id) = msg.get("id") {
-                    // Agent Mesh is a chat client. Do not grant tool access, file writes or terminals.
                     let reply = if name == "session/request_permission" {
-                        json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+                        let p = &msg["params"];
+                        let selected = streaming.as_ref().and_then(|(req, out)| {
+                            let session = out.external_thread_id.as_deref()?;
+                            let host = req.tools.as_ref()?;
+                            bridge_permission(p, session, &self.bridge_name, &host.tools())
+                        });
+                        let outcome = match selected {
+                            Some(option) => json!({"outcome":"selected","optionId":option}),
+                            None => json!({"outcome":"cancelled"}),
+                        };
+                        json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
                     } else {
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported client request"}})
                     };
@@ -305,6 +341,30 @@ impl Acp {
     }
 }
 
+// Only the per-run loopback bridge may request a single dispatch. The
+// orchestrator still decides Inbox vs Auto before contacting the MCP peer.
+fn bridge_permission<'a>(
+    p: &'a Value,
+    session: &str,
+    bridge: &str,
+    tools: &[crate::ToolSpec],
+) -> Option<&'a str> {
+    let t = &p["toolCall"];
+    if p["sessionId"] != session || t["kind"] != "other" {
+        return None;
+    }
+    let name = t["name"]
+        .as_str()?
+        .strip_prefix(&format!("mcp_{bridge}_"))?;
+    if !tools.iter().any(|tool| name == tool.name) {
+        return None;
+    }
+    p["options"]
+        .as_array()?
+        .iter()
+        .find(|o| o["kind"] == "allow_once")?["optionId"]
+        .as_str()
+}
 fn option(session: &Value) -> Option<&Value> {
     session["configOptions"]
         .as_array()?
@@ -349,4 +409,55 @@ fn models(session: &Value) -> AppResult<Vec<ModelDescriptor>> {
         ));
     }
     Ok(list)
+}
+fn personal_tier(session: &Value) -> bool {
+    matches!(
+        session["_meta"]["antigravity"]["tier"]["id"].as_str(),
+        Some("g1-pro-tier" | "g1-ultra-tier")
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn acp_only_dispatches_current_mesh_tools_once() {
+        let tools = [crate::ToolSpec {
+            name: "mesh_0_read_marker".into(),
+            description: String::new(),
+            schema: json!({}),
+        }];
+        let mut p = json!({
+            "sessionId":"session-a",
+            "toolCall":{"name":"mcp_mesh123_mesh_0_read_marker","kind":"other"},
+            "options":[{"kind":"allow_always","optionId":"always"},{"kind":"allow_once","optionId":"once"}]
+        });
+        let decision =
+            |v: &Value| bridge_permission(v, "session-a", "mesh123", &tools).map(str::to_owned);
+        assert_eq!(decision(&p).as_deref(), Some("once"));
+        assert!(bridge_permission(&p, "session-b", "mesh123", &tools).is_none());
+        assert!(bridge_permission(&p, "session-a", "another", &tools).is_none());
+        assert!(bridge_permission(&p, "session-a", "mesh123", &[]).is_none());
+        for kind in ["execute", "edit", "delete", "read"] {
+            p["toolCall"]["kind"] = json!(kind);
+            assert!(decision(&p).is_none());
+        }
+        p["toolCall"]["kind"] = json!("other");
+        p["options"] = json!([{"kind":"allow_always","optionId":"always"}]);
+        assert!(decision(&p).is_none());
+    }
+    #[test]
+    fn acp_requires_explicit_personal_subscription() {
+        for (id, allowed) in [
+            ("g1-pro-tier", true),
+            ("api-key", false),
+            ("enterprise", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                personal_tier(&json!({"_meta":{"antigravity":{"tier":{"id":id}}}})),
+                allowed
+            );
+        }
+        assert!(!personal_tier(&json!({})));
+    }
 }

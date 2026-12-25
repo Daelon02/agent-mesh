@@ -7,6 +7,9 @@ use providers::{
 };
 
 pub trait ProviderFactory: Send + Sync {
+    fn secret_store(&self) -> Arc<dyn storage::SecretStore> {
+        Arc::new(storage::InMemorySecretStore::default())
+    }
     fn resolve(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>>;
 }
 
@@ -45,6 +48,9 @@ impl ProviderRegistry {
 }
 
 impl ProviderFactory for ProviderRegistry {
+    fn secret_store(&self) -> Arc<dyn storage::SecretStore> {
+        self.secrets.clone()
+    }
     fn resolve(&self, agent: &AgentConfig) -> AppResult<Arc<dyn AgentProvider>> {
         if agent.node_target != NodeTarget::Local {
             return Err(AppError::Validation(

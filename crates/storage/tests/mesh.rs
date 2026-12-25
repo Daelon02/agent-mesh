@@ -701,3 +701,66 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
     reopened.pool().close().await;
     Ok(())
 }
+#[tokio::test]
+async fn plugins_round_trip_model_bindings_and_cascade() -> AppResult<()> {
+    use storage::PluginRepository;
+    let r = memory().await?;
+    projects(&r).await?;
+    let server_id = McpServerId(A.0);
+    let skill_id = SkillId(B.0);
+    let s = McpServerConfig {
+        id: server_id,
+        name: "docs".into(),
+        description: String::new(),
+        transport: McpTransport::Http {
+            url: "https://example.org/mcp".into(),
+            auth_secret_key: Some(format!("mcp_{server_id}_bearer")),
+        },
+    };
+    let skill = SkillRecord {
+        id: skill_id,
+        name: "analysis".into(),
+        description: "review".into(),
+        body: "Check examples".into(),
+        source: "local".into(),
+    };
+    let src = MarketplaceSource {
+        id: MarketplaceId(C.0),
+        format: MarketplaceFormat::Codex,
+        owner_repo: "owner/repo".into(),
+        created_at: NOW,
+    };
+    r.save_mcp_server(&s).await?;
+    r.save_skill(&skill).await?;
+    r.save_marketplace(&src).await?;
+    assert!(r.get_mcp_server(server_id).await? == s);
+    assert!(r.get_skill(skill_id).await? == skill);
+    assert!(r.get_marketplace(src.id).await? == src);
+    let model = Some(ModelId("model".into()));
+    let mut b = AgentMcpBinding {
+        agent_id: A,
+        server_id,
+        policy: McpApprovalPolicy::AskInInbox,
+        model: model.clone(),
+    };
+    r.bind_mcp(&b).await?;
+    b.policy = McpApprovalPolicy::Auto;
+    r.bind_mcp(&b).await?;
+    let k = AgentSkillBinding {
+        agent_id: B,
+        skill_id,
+        model,
+    };
+    r.bind_skill(&k).await?;
+    assert!(r.list_mcp_bindings().await? == [b]);
+    assert!(r.list_skill_bindings().await? == [k]);
+    r.delete_agent(A).await?;
+    r.delete_skill(skill_id).await?;
+    assert!(r.list_mcp_bindings().await?.is_empty());
+    assert!(r.list_skill_bindings().await?.is_empty());
+    r.delete_marketplace(src.id).await?;
+    r.delete_mcp_server(server_id).await?;
+    assert!(r.list_marketplaces().await?.is_empty());
+    assert!(r.list_mcp_servers().await?.is_empty());
+    Ok(())
+}

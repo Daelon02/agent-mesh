@@ -1,3 +1,5 @@
+#[cfg(feature = "live-mcp")]
+mod live_mcp;
 mod screens;
 use super::*;
 use graph::{Board, Camera, Graph};
@@ -3133,5 +3135,83 @@ async fn language_changes_immediately_and_survives_reopening() -> AppResult<()> 
         engine.load_settings().await?.ui_language,
         UiLanguage::English
     );
+    Ok(())
+}
+#[tokio::test]
+async fn plugins_and_mcp_agent_binding_and_tabs_render() -> AppResult<()> {
+    use orchestrator::PluginChange;
+    use plugins::{Input, Section, SelectionItem};
+    let (e, selection) = fixture().await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(Data::load(&e, selection).await?))));
+    app.engine = Some(e.clone());
+    let server = McpServerConfig {
+        id: McpServerId(Uuid::now_v7()),
+        name: "Project docs".into(),
+        description: "Find references in the project documentation.".into(),
+        transport: McpTransport::Http {
+            url: "https://docs.example.org/mcp".into(),
+            auth_secret_key: None,
+        },
+    };
+    e.change_plugin(PluginChange::Server(server.clone()))
+        .await?;
+    let skill = SkillRecord {
+        id: SkillId(Uuid::now_v7()),
+        name: "Review".into(),
+        description: "Review proposed changes.".into(),
+        source: "local".into(),
+        body: "Check documentation and examples.".into(),
+    };
+    e.change_plugin(PluginChange::Skill(skill.clone())).await?;
+    let t = app.update(Msg::Tab(Tab::Plugins));
+    let _ = app.update(result_of(t).await?);
+    let t = app.update(Msg::Plugin(Input::Change(PluginChange::Bind(
+        AgentMcpBinding {
+            agent_id: A,
+            server_id: server.id,
+            policy: McpApprovalPolicy::AskInInbox,
+            model: None,
+        },
+    ))));
+    let _ = app.update(result_of(t).await?);
+    assert_eq!(app.plugins.active(A, None), vec!["Project docs"]);
+    assert!(app.plugins.active(B, None).is_empty());
+    app.plugins.catalog.tools.insert(
+        server.id,
+        vec![mcp::McpToolDescriptor {
+            name: "search_docs".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
+        }],
+    );
+    app.plugins.page.servers.push(mcp::registry::Entry {
+        name: "org.example/docs".into(),
+        description: "Documentation search".into(),
+        version: "1.0".into(),
+        remotes: vec![serde_json::json!({"type":"streamable-http"})],
+        packages: vec![],
+    });
+    for (lang, suffix) in [(UiLanguage::English, "en"), (UiLanguage::Ukrainian, "uk")] {
+        app.settings.values.ui_language = lang;
+        for (section, label, item) in [
+            (
+                Section::Plugins,
+                "plugins",
+                Some(SelectionItem::Server(server.clone())),
+            ),
+            (
+                Section::Skills,
+                "skills",
+                Some(SelectionItem::Skill(skill.clone())),
+            ),
+            (Section::Registry, "registry", None),
+        ] {
+            app.plugins.section = section;
+            app.plugins.select(item);
+            capture(&app, 1320, 900, &format!("{label}-{suffix}"))?;
+            capture(&app, 1060, 690, "")?;
+        }
+    }
     Ok(())
 }

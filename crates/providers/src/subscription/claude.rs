@@ -42,7 +42,11 @@ impl Client {
         Ok(crate::usage::Usage::from_json(&account))
     }
 
-    async fn claude(&self, session: Option<&str>) -> AppResult<(Pipe, Vec<ModelDescriptor>)> {
+    async fn claude(
+        &self,
+        session: Option<&str>,
+        bridge: Option<&crate::tools::Bridge>,
+    ) -> AppResult<(Pipe, Vec<ModelDescriptor>)> {
         let mut cmd = self.command().await?;
         cmd.args([
             "--print",
@@ -54,8 +58,6 @@ impl Client {
             "--include-partial-messages",
             "--tools",
             "",
-            "--disallowedTools",
-            "mcp__*",
             "--strict-mcp-config",
             "--disable-slash-commands",
             "--no-chrome",
@@ -66,6 +68,15 @@ impl Client {
             "--settings",
             r#"{"disableAllHooks":true}"#,
         ]);
+        if let Some(bridge) = bridge {
+            let config = json!({"mcpServers":{"mesh":{"type":"http","url":bridge.url,"headers":{"Authorization":"${AGENT_MESH_TOOL_AUTH}"}}}});
+            cmd.env("AGENT_MESH_TOOL_AUTH", &bridge.auth)
+                .arg("--mcp-config")
+                .arg(config.to_string())
+                .args(["--allowedTools", "mcp__mesh__*"]);
+        } else {
+            cmd.args(["--disallowedTools", "mcp__*"]);
+        }
         if let Some(id) = session {
             Uuid::try_parse(id).map_err(|_| failure("Invalid Claude Code conversation ID"))?;
             cmd.args(["--resume", id]);
@@ -111,7 +122,7 @@ impl Client {
     }
 
     pub(super) async fn claude_models(&self) -> AppResult<Vec<ModelDescriptor>> {
-        let (pipe, list) = self.claude(None).await?;
+        let (pipe, list) = self.claude(None, None).await?;
         pipe.stop().await;
         Ok(list)
     }
@@ -120,7 +131,10 @@ impl Client {
         req: &ChatRequest,
         checks: &SubscriptionChecks,
     ) -> AppResult<StreamOutput> {
-        let (mut pipe, models) = self.claude(req.external_thread_id.as_deref()).await?;
+        let bridge = crate::tools::Bridge::open(req).await?;
+        let (mut pipe, models) = self
+            .claude(req.external_thread_id.as_deref(), bridge.as_ref())
+            .await?;
         if let Some(model) = &req.model {
             if !models.iter().any(|m| m.model_id == *model) {
                 return Err(failure(

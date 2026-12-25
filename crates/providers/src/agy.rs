@@ -66,6 +66,13 @@ impl Cli {
         parse_models(text)
     }
 
+    pub async fn with_tools(
+        &self,
+        req: &ChatRequest,
+        cancel: &crate::CancellationToken,
+    ) -> AppResult<StreamOutput> {
+        crate::subscription::agy_with_tools(&self.executable, &self.project, req, cancel).await
+    }
     pub async fn reply(&self, request: &ChatRequest) -> AppResult<StreamOutput> {
         let mut cmd = self.command();
         cmd.args([

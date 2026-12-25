@@ -61,6 +61,13 @@ pub enum ApprovalDecision {
 
 #[derive(Debug, Clone)]
 pub enum OrchestratorEvent {
+    ToolApprovalRequested {
+        call: crate::ToolApproval,
+    },
+    ToolFinished {
+        call: crate::ToolApproval,
+        success: bool,
+    },
     DraftChanged {
         chat_id: ChatId,
         revision: u64,

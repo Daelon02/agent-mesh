@@ -51,7 +51,7 @@ impl App {
     pub(super) fn navigation(&self) -> Ui<'static> {
         let lang = self.language();
         let g = &self.feed.data.graph;
-        let count = self.mission.count(g, mission::Filter::All);
+        let count = self.mission.count(g, mission::Filter::All) + self.tool_requests().len();
         let route =
             |kind, label, tab, count| nav(kind, label, self.tab == tab, Msg::Tab(tab), count);
         let items = column![
@@ -62,6 +62,7 @@ impl App {
             route(Icon::Chat, lang.tr("Chats"), Tab::Chats, 0),
             route(Icon::Inbox, lang.tr("Inbox"), Tab::Inbox, count),
             route(Icon::Graph, lang.tr("Graph"), Tab::Graph, 0),
+            route(Icon::Plugins, lang.tr("Plugins & MCP"), Tab::Plugins, 0),
             vertical_space(),
         ]
         .push_maybe(self.remote.running().map(|_| {

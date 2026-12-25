@@ -41,7 +41,7 @@ fn total(items: &[u32]) -> u32 {
     Ok(())
 }
 
-fn paragraph_origin(renderer: &mut iced::Renderer, prefix: &str) -> AppResult<Point> {
+pub(super) fn paragraph_origin(renderer: &mut iced::Renderer, prefix: &str) -> AppResult<Point> {
     renderer
         .layers()
         .iter()

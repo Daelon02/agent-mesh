@@ -8,6 +8,7 @@ fn symbol(command: Command) -> Icon {
         Command::Chat(_) | Command::Open(Tab::Chats) => Icon::Chat,
         Command::Open(Tab::Inbox) => Icon::Inbox,
         Command::Open(Tab::Graph) => Icon::Graph,
+        Command::Open(Tab::Plugins) => Icon::Plugins,
         Command::Open(Tab::Logs) => Icon::Logs,
         Command::Open(Tab::Settings) | Command::Agent(_) | Command::Refresh => Icon::Settings,
         Command::Project(_) => Icon::Folder,

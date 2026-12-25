@@ -165,6 +165,7 @@ impl<T: Routed> AgentProvider for T {
         let result = match self.route() {
             Backend::Local(local) => cancellable(&cancel, local.reply(&request)).await,
             Backend::Chrome(web) => web.reply(&request, &cancel).await,
+            Backend::Agy(cli) if request.tools.is_some() => cli.with_tools(&request, &cancel).await,
             Backend::Agy(cli) => cancellable(&cancel, cli.reply(&request)).await,
         };
         match &result {

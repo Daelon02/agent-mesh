@@ -11,6 +11,7 @@ mod preview;
 mod selectable;
 mod syntax;
 pub(crate) use inspector::InspectorTab;
+mod extensions;
 mod model;
 mod preferences;
 mod rail;
@@ -582,6 +583,7 @@ impl App {
                 Tab::Logs => self.logs_view(),
                 Tab::Settings => self.settings_view(),
                 Tab::Inbox => self.inbox(data),
+                Tab::Plugins => self.plugins_view(),
                 Tab::Graph => self.graph_view(),
                 Tab::Chats => {
                     let mut panes = row![].spacing(1).height(Fill);
@@ -1251,7 +1253,7 @@ impl App {
                                     lang,
                                     "Completed in {seconds:.1}s · {} steps",
                                     "Завершено за {seconds:.1} с · Кроків: {}",
-                                    done.stages.len()
+                                    done.stages.len() + done.tools.len()
                                 ))
                                 .size(13)
                             ]
@@ -1269,7 +1271,7 @@ impl App {
                                 }))
                                 .spacing(5);
                             body = body.push(
-                                container(stages)
+                                container(stages.extend(extensions::steps(lang, &done.tools)))
                                     .padding(12)
                                     .width(Fill)
                                     .style(|_| panel(PANEL)),
@@ -1376,6 +1378,7 @@ impl App {
             }
             for draft in self.feed.drafts.values().filter(|d| d.chat == id) {
                 let mut reply = column![].width(Fill).spacing(14);
+                reply = reply.extend(extensions::steps(lang, &draft.tools));
                 if !draft.visible().is_empty() {
                     reply = reply.push(draft.body(lang));
                 }
@@ -1461,7 +1464,8 @@ impl App {
             );
             let mut buttons = row![
                 menu,
-                container(model).max_width(if split { 210 } else { 328 }),
+                container(model).max_width(if split { 145 } else { 280 }),
+                self.plugin_pill(agent, selected_model),
                 horizontal_space()
             ]
             .align_y(Center)

@@ -90,6 +90,15 @@ impl AgentProvider for Mock {
         request: ChatRequest,
         cancel: CancellationToken,
     ) -> AppResult<StreamOutput> {
+        if let Some(host) = &request.tools {
+            let tools = host.tools();
+            let tool = tools
+                .first()
+                .ok_or_else(|| AppError::Validation("empty tools".into()))?;
+            let _ = host
+                .call(&tool.name, serde_json::json!({"query":"sample"}))
+                .await?;
+        }
         let tx = request
             .events
             .ok_or_else(|| AppError::Provider("missing event stream".into()))?;

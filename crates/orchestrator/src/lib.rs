@@ -5,7 +5,9 @@ mod catalog;
 mod drafts;
 pub use drafts::{DraftKey, DraftVersion};
 mod events;
+mod plugins;
 mod registry;
+pub use plugins::*;
 mod routing;
 mod runs;
 
@@ -33,6 +35,7 @@ type Delivery = (MessageId, EdgeId);
 pub struct MeshOrchestrator {
     repo: Arc<dyn MeshRepository>,
     factory: Arc<dyn ProviderFactory>,
+    mcp: Arc<McpManager>,
     events: broadcast::Sender<OrchestratorEvent>,
     drafts: Arc<Mutex<HashMap<ChatId, DraftVersion>>>,
     state: Arc<Mutex<State>>,
@@ -77,6 +80,7 @@ impl MeshOrchestrator {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         Self {
             repo,
+            mcp: Arc::new(McpManager::new(factory.secret_store(), events.clone())),
             factory,
             events,
             drafts: Arc::default(),

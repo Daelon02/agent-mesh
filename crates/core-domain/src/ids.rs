@@ -22,6 +22,10 @@ uuid_id!(MessageId);
 uuid_id!(EdgeId);
 uuid_id!(NodeId);
 uuid_id!(RunId);
+uuid_id!(McpServerId);
+uuid_id!(SkillId);
+uuid_id!(MarketplaceId);
+uuid_id!(ToolCallId);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
