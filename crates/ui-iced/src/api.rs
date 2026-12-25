@@ -15,9 +15,6 @@ pub enum Input {
     Key(Zeroizing<String>),
     Save,
     Test,
-    Remove,
-    Confirm,
-    Cancel,
     KeyFailed(ApiServiceConfig, String),
     Finished(
         Result<Vec<ApiServiceStatus>, String>,
@@ -40,7 +37,6 @@ pub struct State {
     pub key: Zeroizing<String>,
     stats_request: Option<Uuid>,
     pub busy: bool,
-    pub confirm: bool,
 }
 impl State {
     pub fn vendor(&self) -> ApiVendor {
@@ -58,6 +54,12 @@ impl State {
                 && s.config.vendor == self.vendor()
                 && s.config.base_url.as_deref().unwrap_or_default() == self.base.trim()
         })
+    }
+    pub fn deleted(&mut self, id: ApiServiceId) {
+        self.profiles.retain(|p| p.config.id != id);
+        if self.editing == Some(id) {
+            self.edit(None);
+        }
     }
     fn edit(&mut self, id: Option<ApiServiceId>) {
         let profiles = std::mem::take(&mut self.profiles);
@@ -217,9 +219,7 @@ impl App {
                 self.notice = None;
                 state.edit(id)
             }
-            Remove => state.confirm = true,
-            Cancel => state.confirm = false,
-            Load | Test | Save | Confirm => {
+            Load | Test | Save => {
                 let Some(engine) = self.engine.clone() else {
                     return Task::none();
                 };
@@ -239,12 +239,10 @@ impl App {
                 }
                 let id = state.editing;
                 let key = std::mem::take(&mut state.key);
-                let remove = matches!(input, Confirm) && state.confirm;
                 let test = matches!(input, Test);
-                let updated = cfg.as_ref().map(|c| c.id).or(id).filter(|_| !remove);
-                let modified = remove || test || cfg.is_some();
+                let updated = cfg.as_ref().map(|c| c.id).or(id);
+                let modified = test || cfg.is_some();
                 state.busy = true;
-                state.confirm = false;
                 self.notice = None;
                 return Task::perform(
                     async move {
@@ -257,15 +255,8 @@ impl App {
                                     return KeyFailed(config, error(err));
                                 }
                             }
-                        } else if let Some(id) = id {
-                            let result = if remove {
-                                engine.delete_api_service(id).await
-                            } else if test {
-                                engine.test_api_service(id).await.map(|_| ())
-                            } else {
-                                Ok(())
-                            };
-                            if let Err(err) = result {
+                        } else if let Some(id) = id.filter(|_| test) {
+                            if let Err(err) = engine.test_api_service(id).await {
                                 return Finished(Err(error(err)), Some(id), false);
                             }
                         }

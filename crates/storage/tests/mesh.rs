@@ -673,12 +673,14 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
     let prior = upgraded.load_settings().await?;
     assert_eq!(prior.remote_control.mode, RemoteAccessMode::Disabled);
     assert_eq!(prior.ui_language, UiLanguage::English);
+    assert_eq!(prior.update_check, UpdateCheck::Manual);
     assert_eq!(prior.theme_preset, ThemePreset::Nord);
     let mut settings = AppSettings {
         remote_control: RemoteControlSettings {
             mode: RemoteAccessMode::Lan { port: 8787 },
             ..Default::default()
         },
+        update_check: UpdateCheck::OnStartup,
         ui_language: UiLanguage::Ukrainian,
         theme_preset: ThemePreset::Nord,
         send_shortcut: SendShortcut::CtrlEnter,

@@ -13,12 +13,14 @@ pub enum Section {
     Agents,
     Remote,
     Storage,
+    Updates,
 }
 
 #[derive(Clone)]
 pub enum Input {
     Section(Section),
     Language(UiLanguage),
+    UpdateCheck(UpdateCheck),
     Shortcut(SendShortcut),
     Theme(ThemePreset),
     Scale(FontScale),
@@ -116,6 +118,7 @@ impl App {
                     iced::widget::scrollable::RelativeOffset::START,
                 );
             }
+            Input::UpdateCheck(check) => self.settings.values.update_check = check,
             Input::Language(value) => self.settings.values.ui_language = value,
             Input::Shortcut(value) => self.settings.values.send_shortcut = value,
             Input::Scale(value) => self.settings.values.ui_font_scale = value,
@@ -210,7 +213,7 @@ impl App {
     }
 }
 
-fn open_folder(path: PathBuf) -> AppResult<()> {
+pub(super) fn open_folder(path: PathBuf) -> AppResult<()> {
     let folder = std::path::absolute(path)?;
     if !folder.is_dir() {
         return Err(AppError::NotFound("Data folder".into()));

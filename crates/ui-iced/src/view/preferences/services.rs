@@ -44,7 +44,9 @@ impl App {
                             p.models.len()
                         )),
                         badge(lang.tr(status), color),
-                        link(lang.tr("Edit"), Msg::Api(Api::Edit(Some(id))))
+                        link(lang.tr("Edit"), Msg::Api(Api::Edit(Some(id)))),
+                        (!s.busy)
+                            .then(|| danger(lang.tr("Delete"), Msg::Open(Dialog::RemoveApi(id))))
                     ]
                     .align_y(Center)
                     .spacing(8),
@@ -111,12 +113,6 @@ impl App {
         let mut controls = row![].spacing(8).align_y(Center);
         if s.busy {
             controls = controls.push(note(lang.tr("Working…")))
-        } else if s.confirm {
-            controls = controls
-                .push(note(lang.tr("Remove the profile and its key?")))
-                .push(horizontal_space())
-                .push(soft(lang.tr("Cancel"), Msg::Api(Api::Cancel)))
-                .push(danger(lang.tr("Remove"), Msg::Api(Api::Confirm)));
         } else {
             controls = controls.push(action(lang.tr("Save"), Msg::Api(Api::Save)));
             if s.clean() && selected.is_some_and(|p| p.configured) {
@@ -124,10 +120,11 @@ impl App {
             } else {
                 controls = controls.push(note(lang.tr("Save a key to test the connection.")))
             }
-            if selected.is_some() {
-                controls = controls
-                    .push(horizontal_space())
-                    .push(danger(lang.tr("Remove"), Msg::Api(Api::Remove)))
+            if let Some(profile) = selected {
+                controls = controls.push(horizontal_space()).push(danger(
+                    lang.tr("Delete"),
+                    Msg::Open(Dialog::RemoveApi(profile.config.id)),
+                ))
             }
         }
         form = form.push(controls);

@@ -4,7 +4,7 @@ use iced::widget::{column, Space};
 
 mod access;
 mod services;
-const SECTIONS: [(Section, &str, Icon); 8] = [
+const SECTIONS: [(Section, &str, Icon); 9] = [
     (Section::General, "General & Input", Icon::Settings),
     (Section::Appearance, "Appearance", Icon::Palette),
     (Section::Accounts, "Accounts & Models", Icon::Account),
@@ -13,6 +13,7 @@ const SECTIONS: [(Section, &str, Icon); 8] = [
     (Section::Agents, "Agents & Projects", Icon::Folder),
     (Section::Remote, "Remote Control", Icon::Remote),
     (Section::Storage, "Storage & Data", Icon::Database),
+    (Section::Updates, "Updates", Icon::Down),
 ];
 
 fn card<'a>(body: impl Into<Ui<'a>>) -> Ui<'a> {
@@ -86,7 +87,11 @@ impl App {
             column![container(title(lang.tr("Settings"), 21)).padding([14, 9])].spacing(5);
         let mut heading = "";
         for (section, label, glyph) in SECTIONS {
-            let label = lang.tr(label);
+            let label = if section == Section::Updates && self.updates.available() {
+                lang.tr("Updates •")
+            } else {
+                lang.tr(label)
+            };
             let selected = active == section;
             if selected {
                 heading = label;
@@ -127,6 +132,7 @@ impl App {
             Section::Agents => self.agent_preferences(),
             Section::Remote => self.remote_preferences(),
             Section::Storage => self.storage_preferences(),
+            Section::Updates => self.update_preferences(),
         };
         let mut head = row![title(heading, 24), horizontal_space()].align_y(Center);
         if self.settings.writing() {
@@ -200,6 +206,76 @@ impl App {
         column![language, shortcuts, instructions]
             .spacing(16)
             .into()
+    }
+
+    fn update_preferences(&self) -> Ui<'static> {
+        use crate::updates::{Input as Update, State, CURRENT};
+        let lang = self.language();
+        let mode = self.settings.values.update_check;
+        let mut status = column![title(format!("Agent Mesh  ·  v{CURRENT}"), 19)].spacing(12);
+        match &self.updates {
+            State::Idle => {}
+            State::Checking => {
+                return card(status.push(note(lang.tr("Checking GitHub Releases…"))))
+            }
+            State::Downloading(asset) => {
+                return card(
+                    status
+                        .push(note(asset.name.clone()))
+                        .push(note(lang.tr("Downloading and verifying…"))),
+                )
+            }
+            State::Current => {
+                status = status.push(text(lang.tr("You have the latest version.")).color(ACCENT))
+            }
+            State::Failed(msg) => status = status.push(text(lang.tr(msg)).color(RED)),
+            State::Available(asset, issue) => {
+                status = status
+                    .push(text(lang.tr("Update available")).color(ACCENT))
+                    .push(note(asset.name.clone()));
+                if let Some(msg) = issue {
+                    status = status.push(text(lang.tr(msg)).color(RED));
+                }
+                status = status.push(action(
+                    lang.tr("Download installer"),
+                    Msg::Update(Update::Download),
+                ));
+            }
+            State::Saved(path) => {
+                status = status.push(note(localized!(lang,
+                    "SHA-256 verified. Close Agent Mesh and run the installer to finish updating.",
+                    "SHA-256 перевірено. Закрийте Agent Mesh і запустіть інсталятор для завершення оновлення.")))
+                    .push(text(path.display().to_string()).size(14).wrapping(text::Wrapping::WordOrGlyph))
+                    .push(action(lang.tr("Open folder"), Msg::Update(Update::OpenFolder)));
+            }
+        }
+        status = status.push(soft(
+            lang.tr("Check for updates"),
+            Msg::Update(Update::Check),
+        ));
+        let policy = column![
+            title("GitHub Releases", 17),
+            note(localized!(
+                lang,
+                "Check for stable releases. Downloads start only when you choose a folder.",
+                "Перевірка стабільних версій. Завантаження почнеться лише після вибору папки."
+            )),
+            row![
+                choice(
+                    mode == UpdateCheck::Manual,
+                    lang.tr("Only manually"),
+                    Input::UpdateCheck(UpdateCheck::Manual)
+                ),
+                choice(
+                    mode == UpdateCheck::OnStartup,
+                    lang.tr("Check on startup"),
+                    Input::UpdateCheck(UpdateCheck::OnStartup)
+                )
+            ]
+            .spacing(6)
+        ]
+        .spacing(10);
+        column![card(status), card(policy)].spacing(14).into()
     }
 
     fn appearance_preferences(&self) -> Ui<'static> {
@@ -446,8 +522,13 @@ impl App {
                             } else {
                                 MUTED
                             }
+                        ),
+                        danger(
+                            lang.tr("Delete"),
+                            Msg::Open(Dialog::Remove(Entity::Agent(id)))
                         )
                     ]
+                    .spacing(8)
                     .align_y(Center),
                     controls
                 ]

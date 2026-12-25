@@ -1,7 +1,8 @@
 [package]
 name = "ui-iced"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "agent-mesh"
@@ -14,6 +15,11 @@ workspace = true
 live-mcp = ["providers/live-mcp"]
 
 [dependencies]
+reqwest = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+sha2.workspace = true
+hex = "0.4"
+semver.workspace = true
+serde.workspace = true
 zeroize.workspace = true
 mcp.workspace = true
 serde_json.workspace = true
@@ -36,7 +42,7 @@ orchestrator.workspace = true
 providers.workspace = true
 storage.workspace = true
 telemetry.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "fs", "io-util"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["std", "v7"] }
 
@@ -47,7 +53,6 @@ winresource = { version = "0.1", default-features = false }
 iced_runtime = "0.14"
 ico = "0.6"
 axum.workspace = true
-reqwest = { workspace = true, features = ["rustls-tls"] }
 base64.workspace = true
 p256.workspace = true
 zip.workspace = true

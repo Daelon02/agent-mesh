@@ -6024,7 +6024,7 @@ dependencies = [
 
 [[package]]
 name = "ui-iced"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arboard",
  "async-trait",
@@ -6032,6 +6032,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "core-domain",
+ "hex",
  "iced",
  "iced_runtime",
  "iced_tiny_skia",
@@ -6048,7 +6049,10 @@ dependencies = [
  "reqwest",
  "resvg 0.42.0",
  "rfd",
+ "semver",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "storage",
  "syntect",
  "telemetry",

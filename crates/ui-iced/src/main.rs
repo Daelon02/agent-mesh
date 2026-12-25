@@ -20,6 +20,7 @@ mod remote;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod updates;
 mod view;
 mod viewer;
 
@@ -73,6 +74,7 @@ enum Tab {
 #[derive(Clone)]
 enum Msg {
     Api(api::Input),
+    Update(updates::Input),
     Kb(kb::Input),
     Plugin(plugins::Input),
     CloseRequested(iced::window::Id),
@@ -218,6 +220,7 @@ struct App {
     diagnostics: Arc<Diagnostics>,
     log_lines: Arc<String>,
     settings: settings::State,
+    updates: updates::State,
     remote: remote::State,
 }
 fn error(err: AppError) -> String {
@@ -244,6 +247,7 @@ impl App {
             palette: None,
             path,
             api: api::State::default(),
+            updates: updates::State::default(),
             kb: Default::default(),
             plugins: plugins::State::default(),
             engine: None,
@@ -486,7 +490,6 @@ impl App {
         let mut task = self.dispatch(msg);
         if self.tab != Tab::Settings || self.settings.section != settings::Section::Api {
             self.api.key = Default::default();
-            self.api.confirm = false;
         }
         if !self.remote_visible() && self.remote.qr.is_some() {
             task = Task::batch([task, self.remote_update(remote::Input::ToggleQr)]);
@@ -508,6 +511,7 @@ impl App {
             self.agent_menu = None;
         }
         match msg {
+            Msg::Update(input) => return self.updates.apply(input),
             Msg::Api(input) => return self.api_update(input),
             Msg::Kb(input) => return self.kb_update(input),
             Msg::Plugin(input) => return self.plugin_update(input),
@@ -529,6 +533,11 @@ impl App {
                 self.remote = remote::State::new(settings.remote_control);
                 self.settings = settings::State::new(settings);
                 self.engine = Some(e);
+                let updates = if self.settings.values.update_check == UpdateCheck::OnStartup {
+                    self.updates.apply(updates::Input::Check)
+                } else {
+                    Task::none()
+                };
                 let remote = if mode != RemoteAccessMode::Disabled {
                     self.remote_update(remote::Input::Apply)
                 } else {
@@ -536,6 +545,7 @@ impl App {
                 };
                 return Task::batch([
                     self.reload(),
+                    updates,
                     remote,
                     self.api_update(api::Input::Load),
                     self.plugin_update(plugins::Input::Load),
@@ -558,6 +568,12 @@ impl App {
                 }
                 match result {
                     Ok(data) => {
+                        self.nav.remembered.retain(|agent, chat| {
+                            data.chat(*chat).is_some_and(|c| c.agent_id == *agent)
+                        });
+                        self.settings
+                            .health
+                            .retain(|id, _| data.agent(*id).is_some());
                         self.agent_menu =
                             self.agent_menu.filter(|(id, _)| data.agent(*id).is_some());
                         self.attachments
@@ -728,6 +744,7 @@ impl App {
                         ));
                     }
                     Ok(Effect::Notice(n)) => self.notice = Some((n, false)),
+                    Ok(Effect::ApiDeleted(id)) => self.api.deleted(id),
                     Ok(Effect::DraftsDiscarded) => {
                         for &id in composers.iter() {
                             self.clear_draft(id, None);

@@ -81,12 +81,20 @@ impl Default for RemoteControlSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateCheck {
+    #[default]
+    Manual,
+    OnStartup,
+}
+
 /// Only non-credential preferences belong here. Instructions go to every agent.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppSettings {
     #[serde(default)]
     pub remote_control: RemoteControlSettings,
+    pub update_check: UpdateCheck,
     pub ui_language: UiLanguage,
     pub send_shortcut: SendShortcut,
     pub theme_preset: ThemePreset,
@@ -99,6 +107,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             remote_control: RemoteControlSettings::default(),
+            update_check: UpdateCheck::default(),
             ui_language: UiLanguage::default(),
             send_shortcut: SendShortcut::default(),
             theme_preset: ThemePreset::default(),

@@ -2,7 +2,8 @@ use crate::i18n::Translate;
 use crate::view::markdown::{LiveMessage, ParsedMessage};
 use core_domain::*;
 use orchestrator::{
-    GraphScope, GraphSnapshot, MeshOrchestrator, OrchestratorEvent as Event, ProviderRegistry,
+    Entity, GraphScope, GraphSnapshot, MeshOrchestrator, OrchestratorEvent as Event,
+    ProviderRegistry,
 };
 use providers::chrome_cdp::ChromeDiscovery;
 use providers::ReplyStage;
@@ -292,6 +293,54 @@ impl Data {
     pub fn chat(&self, id: ChatId) -> Option<&ChatThread> {
         self.chats.get(*self.chat_index.get(&id)?)
     }
+    pub fn deletion_warning(&self, lang: UiLanguage, entity: Entity) -> String {
+        // Sidebar placement is independent of ownership. Count the same
+        // records as the SQLite cascade, including chats shown elsewhere.
+        match entity {
+            Entity::Workspace(id) => {
+                let name = self
+                    .graph
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map_or(lang.tr("project"), |w| w.name.as_str());
+                let agents = self
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|n| n.agent.workspace_id == id)
+                    .count();
+                let chats = self
+                    .chats
+                    .iter()
+                    .filter(|c| self.agent(c.agent_id).is_some_and(|a| a.workspace_id == id))
+                    .count();
+                let collections = self
+                    .graph
+                    .knowledge_bases
+                    .iter()
+                    .filter(|b| b.workspace_id == Some(id))
+                    .count();
+                localized!(lang,
+                    "Permanently delete “{name}”?\nAgents: {agents} · Chats: {chats} · Collections: {collections}\nAll chats owned by these agents will be deleted, including drafts and attachments. Chats owned by other projects will stay.",
+                    "Назавжди видалити «{name}»?\nАгентів: {agents} · Чатів: {chats} · Колекцій: {collections}\nУсі чати цих агентів буде видалено разом із чернетками й вкладеннями. Чати агентів інших проєктів збережуться.")
+            }
+            Entity::Agent(id) => {
+                let name = self.name(lang, id);
+                let chats = self.chats.iter().filter(|c| c.agent_id == id).count();
+                localized!(lang,
+                    "Permanently delete agent “{name}” and its connections? All its local chats ({chats}), drafts and attachments will be deleted. The provider account and API profile will stay.",
+                    "Назавжди видалити агента «{name}» і його зв’язки? Усі його локальні чати ({chats}), чернетки й вкладення буде видалено. Обліковий запис провайдера та профіль API збережуться.")
+            }
+            Entity::Chat(id) => {
+                let name = self.chat(id).map_or(lang.tr("chat"), |c| c.title.as_str());
+                localized!(lang,
+                    "Permanently delete “{name}” from Agent Mesh, including messages, drafts and attachments?",
+                    "Назавжди видалити чат «{name}» з Agent Mesh разом із повідомленнями, чернетками й вкладеннями?")
+            }
+            Entity::Edge(_) => lang.tr("Delete connection?").to_owned(),
+        }
+    }
     pub fn visible_target(&self, agent: AgentId) -> Option<ChatId> {
         [self.selection.chat, self.selection.split]
             .into_iter()
@@ -364,6 +413,12 @@ impl Data {
             engine.chat_directory().await?,
             engine.sidebar_projects().await?,
         );
+        // If the primary chat was deleted, keep the other pane in view.
+        if selected.chat.is_some_and(|id| data.chat(id).is_none()) {
+            if let Some(peer) = selected.split.and_then(|id| data.selection_for(id)) {
+                selected = peer;
+            }
+        }
         if let Some(agent) = selected.agent {
             selected.chat = selected
                 .chat

@@ -1252,6 +1252,52 @@ async fn result_of(task: Task<Msg>) -> AppResult<Msg> {
 }
 
 #[tokio::test]
+async fn confirmed_deletion_follows_ownership_and_restores_a_valid_selection() -> AppResult<()> {
+    let (engine, selection) = fixture().await?;
+    let ws = selection
+        .project
+        .ok_or_else(|| AppError::NotFound("project".into()))?;
+    let external = engine.create_chat(C, "External").await?;
+    engine
+        .change_chat(external.id, ChatChange::Group(ChatGroup::Project(ws)))
+        .await?;
+    engine
+        .change_chat(PEER, ChatChange::Group(ChatGroup::Ungrouped))
+        .await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(engine.clone());
+    let _ = app.update(Msg::Loaded(Ok(Arc::new(
+        Data::load(&engine, selection).await?,
+    ))));
+    let project = Entity::Workspace(ws);
+    let warning = app.feed.data.deletion_warning(UiLanguage::English, project);
+    assert!(warning.contains("Agents: 2") && warning.contains("Chats: 2"));
+    let _ = app.update(Msg::Open(Dialog::Remove(project)));
+    let _ = app.update(Msg::Close);
+    assert!(engine.get_workspace(ws).await.is_ok());
+    for entity in [Entity::Chat(CHAT), Entity::Agent(A), project] {
+        let _ = app.update(Msg::Open(Dialog::Remove(entity)));
+        let done = result_of(app.update(Msg::Save)).await?;
+        assert!(matches!(done, Msg::Done(Ok(Effect::Reload), true, _)));
+        let loaded = result_of(app.update(done)).await?;
+        let _ = app.update(loaded);
+        assert!(app.form.is_none());
+        assert!(app.feed.data.chat(CHAT).is_none());
+        assert!(app.feed.data.chat(external.id).is_some());
+        assert!(app.selection.split.is_none());
+        if matches!(entity, Entity::Chat(_)) {
+            assert_eq!(app.selection.chat, Some(PEER));
+            assert_eq!(app.selection.agent, Some(B));
+        }
+    }
+    assert!(app.feed.data.chat(PEER).is_none());
+    assert_eq!(app.selection.agent, Some(C));
+    assert_eq!(app.selection.chat, Some(external.id));
+    assert_eq!(engine.get_chat(external.id).await?.agent_id, C);
+    Ok(())
+}
+
+#[tokio::test]
 async fn attachments_drop_preview_send_and_reopen() -> AppResult<()> {
     use attachments::Input;
     let (e, s) = fixture().await?;
@@ -3013,6 +3059,7 @@ async fn settings_sections_render_and_changes_survive_reload() -> AppResult<()> 
         (Section::Agents, "agents"),
         (Section::Remote, "remote"),
         (Section::Storage, "storage"),
+        (Section::Updates, "updates"),
     ] {
         let _ = app.update(Msg::Settings(Input::Section(section)));
         if section == Section::Routing {
@@ -3023,6 +3070,8 @@ async fn settings_sections_render_and_changes_survive_reload() -> AppResult<()> 
         capture(&app, 1320, 840, shot)?;
     }
     let _ = app.update(Msg::Settings(Input::Section(Section::Appearance)));
+    let policy = app.update(Msg::Settings(Input::UpdateCheck(UpdateCheck::OnStartup)));
+    let _ = app.update(result_of(policy).await?);
     let first = app.update(Msg::Settings(Input::Shortcut(SendShortcut::CtrlEnter)));
     let mut colors = Vec::new();
     for preset in [
@@ -3046,6 +3095,7 @@ async fn settings_sections_render_and_changes_survive_reload() -> AppResult<()> 
     assert!(!app.settings.writing());
     capture(&app, 964, 627, "nord")?;
     let saved = engine.load_settings().await?;
+    assert_eq!(saved.update_check, UpdateCheck::OnStartup);
     assert_eq!(saved.ui_font_scale, FontScale::Large);
     assert_eq!(saved.theme_preset, ThemePreset::Nord);
     assert_eq!(saved.send_shortcut, SendShortcut::CtrlEnter);
@@ -3336,6 +3386,22 @@ async fn api_services_tiny_skia_and_isolated_agent() -> AppResult<()> {
     app.settings.values.ui_language = UiLanguage::Ukrainian;
     app.tab = Tab::Graph;
     capture(&app, 1320, 840, "api-graph")?;
+    app.tab = Tab::Settings;
+    let _ = app.update(Msg::Open(Dialog::RemoveApi(id)));
+    capture(&app, 1060, 690, "delete-api")?;
+    let _ = app.update(Msg::Close);
+    assert!(engine
+        .list_api_services()
+        .await?
+        .iter()
+        .any(|s| s.config.id == id && s.configured));
+    let _ = app.update(Msg::Open(Dialog::RemoveApi(id)));
+    let done = result_of(app.update(Msg::Save)).await?;
+    assert!(matches!(done, Msg::Done(Ok(Effect::ApiDeleted(profile)), true, _) if profile == id));
+    let _ = app.update(done);
+    assert!(app.api.profiles.is_empty() && app.api.editing.is_none());
+    assert!(engine.list_api_services().await?.is_empty());
+    assert_eq!(engine.get_chat(chat.id).await?.agent_id, a.id);
     Ok(())
 }
 

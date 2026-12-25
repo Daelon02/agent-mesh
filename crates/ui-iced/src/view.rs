@@ -803,7 +803,17 @@ impl App {
                 item(
                     lang.tr("Rename"),
                     Msg::Open(Dialog::RenameGroup(key.clone()))
-                )
+                ),
+                match key {
+                    ChatGroup::Project(id) => Some(
+                        button(text(lang.tr("Delete project")).size(14))
+                            .padding([7, 9])
+                            .style(|_, s| btn(Color::TRANSPARENT, RED, s))
+                            .on_press(Msg::Open(Dialog::Remove(Entity::Workspace(*id))))
+                            .width(Fill)
+                    ),
+                    _ => None,
+                }
             ]
             .spacing(2),
         )
@@ -953,6 +963,7 @@ impl App {
             Dialog::DiscardDrafts(drafts::Scope::All, _) => {
                 (lang.tr("Clear all drafts?"), lang.tr("Clear all"))
             }
+            Dialog::RemoveApi(_) => (lang.tr("Delete API profile?"), lang.tr("Delete")),
             Dialog::Remove(_) => (lang.tr("Confirm deletion"), lang.tr("Delete")),
         };
         let mut fields = column![title(name, 23)].spacing(12);
@@ -960,7 +971,7 @@ impl App {
             f.dialog,
             Dialog::DiscardDraft(_) | Dialog::DiscardDrafts(..)
         );
-        let remove = discarding || matches!(f.dialog, Dialog::Remove(_));
+        let remove = discarding || matches!(f.dialog, Dialog::Remove(_) | Dialog::RemoveApi(_));
         if let Dialog::DiscardDrafts(scope, ref ids) = f.dialog {
             let scope_note = match scope {
                 drafts::Scope::All => {
@@ -996,24 +1007,22 @@ impl App {
             fields = fields.push(text(localized!(lang, "Draft text and unsent attachments in “{}” will be deleted. Chat history will be kept.", "З чату «{}» буде видалено текст чернетки й ненадіслані вкладення. Історія розмови збережеться.",
                 short(chat, 64)
             )));
+        } else if let Dialog::RemoveApi(id) = f.dialog {
+            let name = self
+                .api
+                .profiles
+                .iter()
+                .find(|p| p.config.id == id)
+                .map_or("", |p| p.config.name.as_str());
+            let key = id.secret_key();
+            let linked = self.feed.data.graph.nodes.iter()
+                .filter(|n| matches!(&n.agent.auth_mode, AuthMode::ApiKey{secret_key_name} if *secret_key_name == key)).count();
+            fields = fields.push(text(localized!(lang, "Delete “{name}”, its saved key and cached models?",
+                "Видалити «{name}», збережений ключ та кеш моделей?")))
+                .push(note(localized!(lang, "Linked agents: {linked}. Their chats will stay. Choose another profile to send new messages.",
+                    "Пов’язаних агентів: {linked}. Чати збережуться. Для нових повідомлень виберіть інший профіль.")));
         } else if let Dialog::Remove(entity) = f.dialog {
-            let d = &self.feed.data;
-            let item = match entity {
-                Entity::Workspace(id) => d
-                    .graph
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == id)
-                    .map_or(lang.tr("project"), |w| w.name.as_str()),
-                Entity::Agent(id) => d.name(lang, id),
-                Entity::Chat(id) => d.chat(id).map_or(lang.tr("chat"), |c| c.title.as_str()),
-                Entity::Edge(_) => lang.tr("connection"),
-            };
-            fields = fields.push(text(localized!(
-                lang,
-                "Delete “{item}” and its dependent records? This cannot be undone.",
-                "Видалити «{item}» і залежні записи? Цю дію неможливо скасувати."
-            )));
+            fields = fields.push(text(self.feed.data.deletion_warning(lang, entity)));
         } else {
             fields = fields.push(
                 text_input(lang.tr("Name"), &f.name)

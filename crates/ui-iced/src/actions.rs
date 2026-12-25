@@ -12,6 +12,7 @@ pub enum Dialog {
     GroupOptions(ChatGroup, iced::Rectangle),
     RenameGroup(ChatGroup),
     Remove(Entity),
+    RemoveApi(ApiServiceId),
     DiscardDraft(ChatId),
     DiscardDrafts(drafts::Scope, Arc<[ChatId]>),
 }
@@ -112,6 +113,7 @@ impl Form {
             Dialog::DiscardDraft(id) => Ok(Action::DiscardDrafts(Arc::from([id]))),
             Dialog::DiscardDrafts(_, ref ids) => Ok(Action::DiscardDrafts(Arc::clone(ids))),
             Dialog::Remove(entity) => Ok(Action::Delete(entity)),
+            Dialog::RemoveApi(id) => Ok(Action::DeleteApi(id)),
             Dialog::Agent(id) => {
                 let workspace_id = self
                     .project
@@ -230,6 +232,7 @@ pub enum Action {
     Chat(AgentId, String),
     Rename(ChatId, String),
     Delete(Entity),
+    DeleteApi(ApiServiceId),
     DiscardDrafts(Arc<[ChatId]>),
     Models(AgentId),
     Change(ChatId, ChatChange),
@@ -261,6 +264,7 @@ pub enum Effect {
     Select(Selection),
     Sent(ChatId, String, Option<ChatId>),
     DraftsDiscarded,
+    ApiDeleted(ApiServiceId),
     Split(ChatId),
     EdgeSaved,
 }
@@ -347,6 +351,10 @@ impl Action {
                 e.discard_checked(&ids.iter().copied().map(key).collect::<Vec<_>>())
                     .await?;
                 return Ok(Effect::DraftsDiscarded);
+            }
+            DeleteApi(id) => {
+                e.delete_api_service(id).await?;
+                return Ok(Effect::ApiDeleted(id));
             }
             Delete(entity) => match entity {
                 Entity::Agent(id) => e.delete_agent(id).await?,

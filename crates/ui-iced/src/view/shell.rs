@@ -78,9 +78,13 @@ impl App {
         .push(route(Icon::Logs, lang.tr("Logs"), Tab::Logs, 0))
         .push(route(
             Icon::Settings,
-            lang.tr("Settings · Ctrl+,"),
+            if self.updates.available() {
+                lang.tr("Update available")
+            } else {
+                lang.tr("Settings · Ctrl+,")
+            },
             Tab::Settings,
-            0,
+            usize::from(self.updates.available()),
         ))
         .spacing(8)
         .padding([8, 0]);
@@ -453,6 +457,22 @@ impl App {
                 _ => {}
             }
         }
+        options = options
+            .push(iced::widget::rule::horizontal(8))
+            .push(
+                button(text(lang.tr("Edit agent")).size(14))
+                    .padding([8, 10])
+                    .width(Fill)
+                    .style(|_, s| btn(Color::TRANSPARENT, TEXT, s))
+                    .on_press(Msg::Open(Dialog::Agent(Some(id)))),
+            )
+            .push(
+                button(text(lang.tr("Delete agent")).size(14))
+                    .padding([8, 10])
+                    .width(Fill)
+                    .style(|_, s| btn(Color::TRANSPARENT, RED, s))
+                    .on_press(Msg::Open(Dialog::Remove(Entity::Agent(id)))),
+            );
         let menu = container(options)
             .width(MENU_WIDTH)
             .padding(7)

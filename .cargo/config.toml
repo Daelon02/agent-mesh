@@ -1,4 +1,5 @@
 [env]
+AGENT_MESH_RELEASES_API = "https://api.github.com/repos/Daelon02/agent-mesh/releases/latest"
 AGENT_MESH_OPENAI_API_ROOT = "https://api.openai.com"
 AGENT_MESH_GEMINI_API_ROOT = "https://generativelanguage.googleapis.com"
 AGENT_MESH_ANTHROPIC_API_ROOT = "https://api.anthropic.com"

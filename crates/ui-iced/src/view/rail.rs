@@ -392,11 +392,20 @@ impl App {
         )]
         .align_y(Center);
         if let Some(id) = s.agent {
-            agents = agents.push(icon_button(
-                Icon::Import,
-                lang.tr("Import chats"),
-                Msg::Import(import::Input::Open(id)),
-            ));
+            let anchor = iced::widget::Id::new("sidebar-agent-options");
+            agents = agents
+                .push(
+                    container(more_button(
+                        lang.tr("Agent menu"),
+                        Msg::AgentOptions(id, anchor.clone()),
+                    ))
+                    .id(anchor),
+                )
+                .push(icon_button(
+                    Icon::Import,
+                    lang.tr("Import chats"),
+                    Msg::Import(import::Input::Open(id)),
+                ));
         }
         let drafts = self.sidebar_drafts();
         let drafts_only = self.nav.filter == ChatFilter::Drafts;

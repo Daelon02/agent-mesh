@@ -669,6 +669,8 @@ async fn ukrainian_screens_and_hover_repaints() -> AppResult<()> {
         ("new-chat", Dialog::Chat(None)),
         ("rename-chat", Dialog::Chat(Some(CHAT))),
         ("delete", Dialog::Remove(Entity::Chat(CHAT))),
+        ("delete-agent", Dialog::Remove(Entity::Agent(B))),
+        ("delete-project", Dialog::Remove(Entity::Workspace(ws))),
         ("discard", Dialog::DiscardDraft(CHAT)),
         (
             "clear-all",
@@ -842,6 +844,7 @@ async fn ukrainian_screens_and_hover_repaints() -> AppResult<()> {
         (Routing, "routing"),
         (Agents, "agents"),
         (Storage, "storage"),
+        (Updates, "updates"),
     ] {
         let _ = app.update(Msg::Settings(settings::Input::Section(section)));
         let screen = draw_screen(
