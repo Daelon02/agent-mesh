@@ -51,7 +51,7 @@ prost = { version = "0.14", default-features = false, features = ["derive", "std
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 quick-xml = "0.38"
-pdf-extract = "0.10"
+pdf-extract = "0.12.1"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
