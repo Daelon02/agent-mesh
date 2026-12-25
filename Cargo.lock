@@ -4400,7 +4400,7 @@ dependencies = [
  "getrandom 0.3.4",
  "jsonwebtoken",
  "reqwest",
- "rsa 0.9.10",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
