@@ -61,3 +61,19 @@ Optional environment overrides:
 - `AGENT_MESH_OAUTH_CONFIG` — custom path to `oauth_providers.json`
 - `AGENT_MESH_CHROME_PATH` — custom path to Google Chrome executable
 - `AGENT_MESH_ANTIGRAVITY_URL` — default loopback bridge URL for Antigravity
+
+---
+
+## Contributing & Security
+
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). All changes to `main` require a Pull Request, passing CI checks, and maintainer approval.
+- **Security:** Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+Dual-licensed under either of:
+
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
+
+at your option.

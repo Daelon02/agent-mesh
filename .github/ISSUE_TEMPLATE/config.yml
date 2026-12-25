@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/Daelon02/agent-mesh/security/advisories/new
+    about: Privately report a security vulnerability instead of opening a public issue.

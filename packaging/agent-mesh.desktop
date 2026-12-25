@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Mesh
+Comment=Organize chats and route tasks between AI agents
+Comment[uk]=Організовуйте чати й передавайте завдання між ШІ-агентами
+Exec=agent-mesh
+Icon=agent-mesh
+Terminal=false
+Categories=Utility;Development;

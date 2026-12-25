@@ -1,0 +1,49 @@
+name: Desktop installers
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libdbus-1-dev libwayland-dev libx11-dev libxcb1-dev desktop-file-utils
+      - name: Build desktop application
+        run: cargo build --release --locked --bin agent-mesh
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: bash packaging/linux.sh
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: bash packaging/macos.sh
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+          }
+          ./packaging/windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-mesh-${{ matrix.os }}
+          path: target/installers/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
