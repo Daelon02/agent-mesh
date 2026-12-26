@@ -34,8 +34,16 @@ pub struct LiveRun {
     pub queued: Vec<EdgeId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanInWaiting {
+    pub target_agent_id: AgentId,
+    pub received: usize,
+    pub expected: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GraphSnapshot {
+    pub fan_in_waiting: Vec<FanInWaiting>,
     pub knowledge_bases: Vec<core_domain::KnowledgeCollection>,
     pub kb_agent_links: Vec<core_domain::KnowledgeAgentLink>,
     pub kb_counts: std::collections::HashMap<core_domain::KnowledgeBaseId, u32>,
@@ -64,6 +72,14 @@ pub enum ApprovalDecision {
 
 #[derive(Debug, Clone)]
 pub enum OrchestratorEvent {
+    ProjectMemoryChanged {
+        workspace_id: WorkspaceId,
+    },
+    FanInUpdated {
+        target_agent_id: AgentId,
+        received: usize,
+        expected: usize,
+    },
     ChatCompacted {
         chat_id: ChatId,
     },

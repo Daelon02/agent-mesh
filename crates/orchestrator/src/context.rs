@@ -304,6 +304,7 @@ impl MeshOrchestrator {
         let (skills_tokens, mcp_tokens) = self.plugin_budget(&agent).await?;
         let settings = self.load_settings().await?;
         let mut result = ContextBreakdown {
+            memory_tokens: estimated_tokens(&self.memory_prefix(agent.workspace_id).await?),
             system_tokens: estimated_tokens(&settings.global_instructions)
                 .saturating_add(estimated_tokens(&agent.system_prompt)),
             skills_tokens,

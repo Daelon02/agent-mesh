@@ -1633,3 +1633,244 @@ async fn offline_fallback_and_invalid_auto_summary_still_complete_the_turn() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn council_waits_combines_flushes_and_invalidates() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let mut target = e.get_agent(C).await?;
+    target.fan_in_policy = FanInPolicy::WaitForAllUpstream;
+    e.update_agent(&target).await?;
+    let b = e.create_chat(B, "second").await?.id;
+    let c = e.create_chat(C, "synthesis").await?.id;
+    e.create_edge(A, C, AUTO, None).await?;
+    let edge = e.create_edge(B, C, AUTO, None).await?;
+    let mut events = e.subscribe();
+    mesh.send("first").await?;
+    let graph = e.graph_snapshot(GraphScope::Project(mesh.other)).await?;
+    assert_eq!(
+        graph.fan_in_waiting,
+        [orchestrator::FanInWaiting {
+            target_agent_id: C,
+            received: 1,
+            expected: 2
+        }]
+    );
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|v| matches!(
+            v,
+            Event::FanInUpdated {
+                target_agent_id: C,
+                received: 1,
+                expected: 2
+            }
+        ))
+    );
+    assert!(e.list_messages(c).await?.is_empty());
+    e.send_user_message(b, "second").await?;
+    mesh.idle().await?;
+    let history = e.list_messages(c).await?;
+    assert_eq!(history.len(), 2);
+    let content = &history[0].content;
+    assert!(
+        content.starts_with("## Upstream Inputs (2/2)")
+            && content.contains("### From Antigravity\nAntigravity(first)")
+            && content.contains("### From ChatGpt\nChatGpt(second)")
+    );
+    assert_eq!(e.message_links(c).await?.len(), 2);
+    assert_eq!(
+        mesh.probe
+            .calls
+            .lock()
+            .await
+            .iter()
+            .filter(|call| call.agent == C)
+            .count(),
+        1
+    );
+    mesh.send("partial").await?;
+    assert!(e.flush_fan_in_barrier(C).await?.is_some());
+    mesh.idle().await?;
+    assert!(e.flush_fan_in_barrier(C).await?.is_none());
+    assert!(e.list_messages(c).await?[2].content.contains("(1/2)"));
+    mesh.send("stale").await?;
+    e.delete_edge(edge.id).await?;
+    assert!(e
+        .graph_snapshot(GraphScope::AllProjects)
+        .await?
+        .fan_in_waiting
+        .is_empty());
+    mesh.send("solo").await?;
+    let history = e.list_messages(c).await?;
+    assert_eq!(history.len(), 6);
+    assert_eq!(history[4].content, "Antigravity(solo)");
+    Ok(())
+}
+
+#[tokio::test]
+async fn approval_counts_once_before_and_after_synthesis() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let mut target = e.get_agent(C).await?;
+    target.fan_in_policy = FanInPolicy::WaitForAllUpstream;
+    e.update_agent(&target).await?;
+    let b = e.create_chat(B, "review").await?.id;
+    e.create_edge(B, C, AUTO, None).await?;
+    let edge = e.create_edge(A, C, EdgeMode::RequireApproval, None).await?;
+    let id = mesh.send("review").await?;
+    for _ in 0..2 {
+        assert!(e.approve_forwarding(id, edge.id, None).await?.is_none());
+    }
+    e.send_user_message(b, "another").await?;
+    mesh.idle().await?;
+    assert!(e.approve_forwarding(id, edge.id, None).await?.is_none());
+    assert_eq!(
+        mesh.probe
+            .calls
+            .lock()
+            .await
+            .iter()
+            .filter(|c| c.agent == C)
+            .count(),
+        1
+    );
+    mesh.send("pending").await?;
+    e.send_user_message(b, "buffered").await?;
+    mesh.idle().await?;
+    e.delete_agent(A).await?;
+    assert!(e
+        .graph_snapshot(GraphScope::AllProjects)
+        .await?
+        .fan_in_waiting
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn brief_extracts_sections_redacts_and_full_text_is_verbatim() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    e.create_edge_with_format(
+        A,
+        C,
+        AUTO,
+        Some("Review {{content}}".into()),
+        HandoffFormat::StructuredBrief,
+    )
+    .await?;
+    e.create_edge(A, B, AUTO, None).await?;
+    let prompt=format!("Task: review\nOutput: {}\naccess_token=placeholder\nDecisions: SQLite\nConstraints: offline\nOpen Issues: tests?", "🦀".repeat(4000));
+    mesh.send(&prompt).await?;
+    let calls = mesh.probe.calls.lock().await;
+    let forwarded = |agent| {
+        calls
+            .iter()
+            .find(|c| c.agent == agent)
+            .map(|c| c.prompt.as_str())
+            .unwrap_or_default()
+    };
+    assert_eq!(forwarded(B), format!("Antigravity({prompt})"));
+    let brief = forwarded(C);
+    assert!(brief.chars().count() <= 1500 && !brief.contains("placeholder"));
+    for s in [
+        "Review Task:",
+        "Output:",
+        "Decisions: SQLite",
+        "Constraints: offline",
+        "Open Issues: tests?",
+        "[Source: Antigravity · msg ",
+    ] {
+        assert!(brief.contains(s));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_is_bounded_shared_and_precedes_skills() -> AppResult<()> {
+    use orchestrator::PluginChange;
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let mut settings = e.load_settings().await?;
+    settings.global_instructions = "Global".into();
+    e.save_settings(&settings).await?;
+    let skill_id = SkillId(B.0);
+    e.change_plugin(PluginChange::Skill(SkillRecord {
+        id: skill_id,
+        name: "Review".into(),
+        body: "Check".into(),
+        source: "local".into(),
+        description: String::new(),
+    }))
+    .await?;
+    e.change_plugin(PluginChange::SkillBind(AgentSkillBinding {
+        agent_id: A,
+        skill_id,
+        model: None,
+    }))
+    .await?;
+    let id = mesh.send("SQLite").await?;
+    assert!(e
+        .pin_message_as_decision(mesh.other, id, MemoryKind::Decision, "Database")
+        .await
+        .is_err());
+    let mut rx = e.subscribe();
+    let entry = e
+        .pin_message_as_decision(mesh.project, id, MemoryKind::Decision, "Database")
+        .await?;
+    assert!(
+        matches!(rx.try_recv(),Ok(Event::ProjectMemoryChanged{workspace_id}) if workspace_id==mesh.project)
+    );
+    e.save_project_memory(&ProjectMemoryEntry {
+        id: ProjectMemoryId(C.0),
+        kind: MemoryKind::Pitfall,
+        content: "🦀".repeat(4000),
+        created_at: 0,
+        ..entry.clone()
+    })
+    .await?;
+    let b = e.create_chat(B, "shared").await?.id;
+    let c = e.create_chat(C, "separate").await?.id;
+    let budget = e.estimate_context(mesh.chat, "").await?;
+    assert_eq!(budget.memory_tokens, 1500);
+    assert_eq!(e.estimate_context(b, "").await?.memory_tokens, 1500);
+    assert_eq!(e.estimate_context(c, "").await?.memory_tokens, 0);
+    mesh.send("check").await?;
+    let calls = mesh.probe.calls.lock().await;
+    let prefix = calls[1].system.as_deref().unwrap_or_default();
+    assert!(prefix.starts_with(
+        "Global\n\n## Project Memory\n- [Decision] Database: Antigravity(SQLite)\n- [Pitfall]"
+    ));
+    assert!(prefix.ends_with("…\n\n## Review\nCheck\n\ninstruction"));
+    drop(calls);
+    e.delete_project_memory(entry.id).await?;
+    assert_eq!(e.list_project_memory(mesh.project).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fast_upstream_keeps_distinct_inputs_for_the_next_round() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    e.set_fan_in_policy(C, FanInPolicy::WaitForAllUpstream)
+        .await?;
+    let b = e.create_chat(B, "critic").await?.id;
+    let c = e.create_chat(C, "synthesis").await?.id;
+    e.create_edge(A, C, AUTO, None).await?;
+    e.create_edge(B, C, AUTO, None).await?;
+    mesh.send("A1").await?;
+    mesh.send("A2").await?;
+    for i in 1..=2 {
+        e.send_user_message(b, &format!("B{i}")).await?;
+        mesh.idle().await?;
+        let messages = e.list_messages(c).await?;
+        assert_eq!(messages.len(), 2 * i);
+        let prompt = &messages[2 * i - 2].content;
+        assert!(prompt.contains(&format!("A{i}")) && prompt.contains(&format!("B{i}")));
+    }
+    assert!(e
+        .graph_snapshot(GraphScope::AllProjects)
+        .await?
+        .fan_in_waiting
+        .is_empty());
+    Ok(())
+}

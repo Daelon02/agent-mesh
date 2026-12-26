@@ -59,7 +59,7 @@ pub(super) fn link(row: SqliteRow) -> sqlx::Result<crate::MessageLink> {
     })
 }
 
-fn variant<T: DeserializeOwned>(row: &SqliteRow, column: &str) -> sqlx::Result<T> {
+pub(super) fn variant<T: DeserializeOwned>(row: &SqliteRow, column: &str) -> sqlx::Result<T> {
     serde_json::from_value(serde_json::Value::String(row.try_get(column)?)).map_err(decode)
 }
 
@@ -101,6 +101,7 @@ pub(super) fn node(row: SqliteRow) -> sqlx::Result<RemoteNodeConfig> {
 
 pub(super) fn agent(row: SqliteRow) -> sqlx::Result<AgentConfig> {
     Ok(AgentConfig {
+        fan_in_policy: variant(&row, "fan_in_policy")?,
         id: AgentId(id(&row, "id")?),
         workspace_id: WorkspaceId(id(&row, "workspace_id")?),
         name: row.try_get("name")?,
@@ -156,6 +157,7 @@ pub(super) fn endpoints(row: SqliteRow) -> sqlx::Result<(AgentId, AgentId)> {
 
 pub(super) fn edge(row: SqliteRow) -> sqlx::Result<AgentEdge> {
     Ok(AgentEdge {
+        handoff_format: variant(&row, "handoff_format")?,
         id: EdgeId(id(&row, "id")?),
         workspace_id: row
             .try_get::<Option<&str>, _>("workspace_id")?

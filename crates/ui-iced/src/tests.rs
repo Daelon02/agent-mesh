@@ -29,6 +29,7 @@ fn message(id: u128, chat_id: ChatId, content: &str) -> ChatMessage {
 }
 fn agent(id: AgentId, ws: WorkspaceId, name: &str, x: f32) -> AgentConfig {
     AgentConfig {
+        fan_in_policy: Default::default(),
         id,
         workspace_id: ws,
         name: name.into(),

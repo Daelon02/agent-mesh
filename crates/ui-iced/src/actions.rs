@@ -18,6 +18,7 @@ pub enum Dialog {
 }
 
 pub struct Form {
+    pub policy: FanInPolicy,
     pub dialog: Dialog,
     pub name: String,
     pub project: Option<WorkspaceId>,
@@ -32,6 +33,7 @@ pub struct Form {
 impl Form {
     pub fn new(dialog: Dialog, data: &Data) -> Self {
         let mut form = Self {
+            policy: FanInPolicy::Immediate,
             dialog: dialog.clone(),
             name: String::new(),
             project: data.selection.project,
@@ -52,6 +54,7 @@ impl Form {
             Dialog::Agent(Some(id)) => {
                 if let Some(a) = data.agent(id) {
                     form.name = a.name.to_owned();
+                    form.policy = a.fan_in_policy;
                     form.project = Some(a.workspace_id);
                     form.provider = a.provider_kind;
                     form.system = iced::widget::text_editor::Content::with_text(&a.system_prompt);
@@ -178,6 +181,7 @@ impl Form {
                         .cloned()
                         .ok_or_else(|| AppError::NotFound("agent".into()))?,
                     None => AgentConfig {
+                        fan_in_policy: Default::default(),
                         id: agent_id,
                         workspace_id,
                         name: String::new(),
@@ -214,6 +218,7 @@ impl Form {
                 if self.channel == AuthChannel::ApiKey {
                     agent.selected_model = self.api_model.clone()
                 }
+                agent.fan_in_policy = self.policy;
                 agent.name = name;
                 agent.provider_kind = self.provider;
                 agent.system_prompt = self.system.text().trim_end().to_owned();
@@ -247,7 +252,16 @@ pub enum Action {
     Forward(MessageId, EdgeId, Option<ChatId>),
     Approve(MessageId, EdgeId, Option<ChatId>),
     Reject(MessageId, EdgeId),
-    Edge(Option<EdgeId>, AgentId, AgentId, EdgeMode, Option<String>),
+    Flush(AgentId),
+    Policy(AgentId, FanInPolicy),
+    Edge(
+        Option<EdgeId>,
+        AgentId,
+        AgentId,
+        EdgeMode,
+        HandoffFormat,
+        Option<String>,
+    ),
     Position(AgentId, iced::Point),
 }
 #[derive(Clone, Copy)]
@@ -474,16 +488,22 @@ impl Action {
                 e.approve_forwarding(m, id, target).await?;
             }
             Reject(m, id) => e.reject_forwarding(m, id).await?,
-            Edge(id, source, target, mode, template) => {
+            Flush(id) => {
+                e.flush_fan_in_barrier(id).await?;
+            }
+            Policy(id, policy) => e.set_fan_in_policy(id, policy).await?,
+            Edge(id, source, target, mode, format, template) => {
                 if let Some(id) = id {
                     let mut edge = e.get_edge(id).await?;
+                    edge.handoff_format = format;
                     edge.mode = mode;
                     edge.transform_template = template;
                     edge.source_agent_id = source;
                     edge.target_agent_id = target;
                     e.update_edge(edge).await?;
                 } else {
-                    e.create_edge(source, target, mode, template).await?;
+                    e.create_edge_with_format(source, target, mode, template, format)
+                        .await?;
                 }
                 return Ok(Effect::EdgeSaved);
             }

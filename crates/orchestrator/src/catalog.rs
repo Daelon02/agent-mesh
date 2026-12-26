@@ -165,6 +165,9 @@ impl MeshOrchestrator {
             .map(|a| a.id)
             .collect();
         self.repo.delete_workspace(id).await?;
+        self.prune_barriers(&mut state, |a, b, _| {
+            agents.contains(&a) || agents.contains(&b)
+        });
         state.last.retain(|agent, _| !agents.contains(agent));
         self.invalidate(&mut state, |p| {
             agents.contains(&p.source_agent_id) || agents.contains(&p.target_agent_id)
@@ -192,7 +195,7 @@ impl MeshOrchestrator {
     pub async fn update_agent(&self, agent: &AgentConfig) -> AppResult<()> {
         validate_agent(agent)?;
         self.validate_api_agent(agent).await?;
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
         if state.active.values().any(|run| run.agent == agent.id) {
             return Err(busy());
         }
@@ -203,7 +206,29 @@ impl MeshOrchestrator {
             ));
         }
         self.repo.update_agent(agent).await?;
+        if old.fan_in_policy != agent.fan_in_policy {
+            self.drop_barrier(&mut state, agent.id);
+        }
         self.emit(Event::Updated(Entity::Agent(agent.id)));
+        Ok(())
+    }
+
+    pub async fn set_fan_in_policy(
+        &self,
+        id: AgentId,
+        policy: core_domain::FanInPolicy,
+    ) -> AppResult<()> {
+        let mut state = self.state.lock().await;
+        if state.active.values().any(|run| run.agent == id) {
+            return Err(busy());
+        }
+        let mut agent = self.get_agent(id).await?;
+        if agent.fan_in_policy != policy {
+            agent.fan_in_policy = policy;
+            self.repo.update_agent(&agent).await?;
+            self.drop_barrier(&mut state, id);
+            self.emit(Event::Updated(Entity::Agent(id)));
+        }
         Ok(())
     }
 
@@ -220,6 +245,7 @@ impl MeshOrchestrator {
             return Err(busy());
         }
         self.repo.delete_agent(id).await?;
+        self.prune_barriers(&mut state, |a, b, _| a == id || b == id);
         state.last.remove(&id);
         self.invalidate(&mut state, |p| {
             p.source_agent_id == id || p.target_agent_id == id
@@ -410,6 +436,7 @@ impl MeshOrchestrator {
         let mut state = self.state.lock().await;
         state.ensure_idle(id)?;
         self.repo.delete_chat(id).await?;
+        self.prune_chat(&mut state, id);
         self.invalidate(&mut state, |p| p.source_chat_id == id);
         self.emit(Event::Deleted(Entity::Chat(id)));
         Ok(())
@@ -422,9 +449,30 @@ impl MeshOrchestrator {
         mode: EdgeMode,
         template: Option<String>,
     ) -> AppResult<AgentEdge> {
-        let _guard = self.state.lock().await;
-        self.create_edge_locked(source, target, mode, template)
-            .await
+        self.create_edge_with_format(
+            source,
+            target,
+            mode,
+            template,
+            core_domain::HandoffFormat::FullText,
+        )
+        .await
+    }
+
+    pub async fn create_edge_with_format(
+        &self,
+        source: AgentId,
+        target: AgentId,
+        mode: EdgeMode,
+        template: Option<String>,
+        format: core_domain::HandoffFormat,
+    ) -> AppResult<AgentEdge> {
+        let mut state = self.state.lock().await;
+        let edge = self
+            .create_edge_locked(source, target, mode, template, format)
+            .await?;
+        self.add_expected(&mut state, &edge);
+        Ok(edge)
     }
 
     pub(super) async fn create_edge_locked(
@@ -433,9 +481,11 @@ impl MeshOrchestrator {
         target: AgentId,
         mode: EdgeMode,
         template: Option<String>,
+        handoff_format: core_domain::HandoffFormat,
     ) -> AppResult<AgentEdge> {
         let workspace_id = self.check_edge(source, target, None).await?;
         let edge = AgentEdge {
+            handoff_format,
             id: EdgeId(Uuid::now_v7()),
             workspace_id,
             source_agent_id: source,
@@ -488,6 +538,8 @@ impl MeshOrchestrator {
         self.repo.update_edge(&edge).await?;
         if old != edge {
             self.invalidate(&mut state, |p| p.edge_id == edge.id);
+            self.prune_barriers(&mut state, |_, _, id| id == edge.id);
+            self.add_expected(&mut state, &edge);
         }
         self.emit(Event::Updated(Entity::Edge(edge.id)));
         Ok(edge)
@@ -496,6 +548,7 @@ impl MeshOrchestrator {
     pub async fn delete_edge(&self, id: EdgeId) -> AppResult<()> {
         let mut state = self.state.lock().await;
         self.repo.delete_edge(id).await?;
+        self.prune_barriers(&mut state, |_, _, edge| edge == id);
         self.invalidate(&mut state, |p| p.edge_id == id);
         self.emit(Event::Deleted(Entity::Edge(id)));
         Ok(())
@@ -708,7 +761,17 @@ impl MeshOrchestrator {
                 .retain(|l| ids.contains(&l.collection_id) && agents.contains(&l.agent_id));
             kb_counts.retain(|id, _| ids.contains(id));
         }
+        let fan_in_waiting = nodes
+            .iter()
+            .filter_map(|node| {
+                state
+                    .barriers
+                    .get(&node.agent.id)
+                    .map(|b| b.status(node.agent.id))
+            })
+            .collect();
         Ok(GraphSnapshot {
+            fan_in_waiting,
             knowledge_bases,
             kb_agent_links,
             kb_counts,

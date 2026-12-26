@@ -43,6 +43,7 @@ impl ChatSummary {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContextBreakdown {
     pub system_tokens: u32,
+    pub memory_tokens: u32,
     pub skills_tokens: u32,
     pub mcp_tokens: u32,
     pub summary_tokens: u32,
@@ -54,6 +55,7 @@ impl ContextBreakdown {
     pub fn total(&self) -> u32 {
         [
             self.system_tokens,
+            self.memory_tokens,
             self.skills_tokens,
             self.mcp_tokens,
             self.summary_tokens,

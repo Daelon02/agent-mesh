@@ -170,6 +170,7 @@ async fn batch_rollback_and_delete_allow_reimport() -> AppResult<()> {
     })
     .await?;
     repo.create_agent(&AgentConfig {
+        fan_in_policy: Default::default(),
         id: agent,
         workspace_id: ws,
         name: "GPT".into(),

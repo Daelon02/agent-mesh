@@ -25,9 +25,9 @@ impl App {
             total.to_string()
         };
         let tip=localized!(l,
-            "Estimated tokens\nSystem {} · Skills {} · MCP {}\nSummary {} · History {} · RAG {} · Draft {}\nMCP uses discovered tools. RAG uses local text matches.",
-            "Оцінка токенів\nСистема {} · Навички {} · MCP {}\nПідсумок {} · Історія {} · RAG {} · Чернетка {}\nMCP враховує знайдені інструменти. RAG враховує локальні текстові збіги.",
-            b.system_tokens,b.skills_tokens,b.mcp_tokens,b.summary_tokens,b.history_tokens,b.rag_tokens,b.prompt_tokens);
+            "Estimated tokens\nSystem {} · Memory {} · Skills {} · MCP {}\nSummary {} · History {} · RAG {} · Draft {}\nMCP uses discovered tools. RAG uses local text matches.",
+            "Оцінка токенів\nСистема {} · Пам’ять {} · Навички {} · MCP {}\nПідсумок {} · Історія {} · RAG {} · Чернетка {}\nMCP враховує знайдені інструменти. RAG враховує локальні текстові збіги.",
+            b.system_tokens,b.memory_tokens,b.skills_tokens,b.mcp_tokens,b.summary_tokens,b.history_tokens,b.rag_tokens,b.prompt_tokens);
         let (label, msg) = if self.context.pending.contains_key(&id) {
             (l.tr("Cancel"), Msg::Context(Input::Cancel(id)))
         } else {

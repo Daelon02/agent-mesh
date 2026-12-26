@@ -43,9 +43,14 @@ impl Mission {
     pub fn count(&self, graph: &GraphSnapshot, filter: Filter) -> usize {
         match filter {
             Filter::Approvals => graph.pending_approvals.len(),
-            Filter::Running => graph.runs.len(),
+            Filter::Running => graph.runs.len() + graph.fan_in_waiting.len(),
             Filter::Unread => self.unread.len(),
-            Filter::All => graph.pending_approvals.len() + graph.runs.len() + self.unread.len(),
+            Filter::All => {
+                graph.pending_approvals.len()
+                    + graph.fan_in_waiting.len()
+                    + graph.runs.len()
+                    + self.unread.len()
+            }
         }
     }
 

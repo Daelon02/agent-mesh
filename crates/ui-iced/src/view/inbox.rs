@@ -54,6 +54,35 @@ impl App {
         .into()
     }
 
+    pub(super) fn waiting_card(&self, d: &Data, w: &orchestrator::FanInWaiting) -> Ui<'static> {
+        let lang = self.language();
+        let label = localized!(
+            lang,
+            "Waiting · {}/{}",
+            "Очікування · {}/{}",
+            w.received,
+            w.expected
+        );
+        container(
+            row![
+                column![
+                    text(label).size(12).color(AMBER),
+                    title(short(d.name(lang, w.target_agent_id), 16), 14)
+                ]
+                .spacing(4)
+                .width(Fill),
+                soft(
+                    lang.tr("Run now"),
+                    Msg::Run(Action::Flush(w.target_agent_id))
+                )
+            ]
+            .align_y(Center),
+        )
+        .width(Fill)
+        .padding(10)
+        .style(|_| panel(PANEL))
+        .into()
+    }
     pub(super) fn activity_panel(&self, d: &Data, compact: bool) -> Ui<'static> {
         let lang = self.language();
         let mission = &self.mission;
@@ -107,6 +136,11 @@ impl App {
         };
         let mut cards = column![].spacing(10).width(Fill);
         let padding = if compact { 12 } else { 16 };
+        if filter.includes(Filter::Running) {
+            for w in &d.graph.fan_in_waiting {
+                cards = cards.push(self.waiting_card(d, w));
+            }
+        }
         if filter.includes(Filter::Approvals) {
             for call in &tools {
                 let decision = |yes| Msg::Plugin(plugins::Input::Decide(call.id, yes));

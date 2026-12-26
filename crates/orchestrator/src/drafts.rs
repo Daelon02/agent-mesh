@@ -121,9 +121,13 @@ impl MeshOrchestrator {
         message: &ChatMessage,
         records: &[AttachmentRecord<'_>],
         composer: Option<DraftKey>,
+        extra: &[crate::Delivery],
     ) -> AppResult<bool> {
         let Some(key) = composer else {
-            return self.repo.commit_input(message, records, None).await;
+            return self
+                .repo
+                .commit_with_sources(extra, message, records, None, None)
+                .await;
         };
         let mut versions = self.drafts.lock().await;
         key.check(&versions)?;

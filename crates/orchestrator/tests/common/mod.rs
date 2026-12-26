@@ -190,6 +190,7 @@ impl AgentProvider for Mock {
 
 pub fn agent(id: AgentId, workspace_id: WorkspaceId, provider_kind: ProviderKind) -> AgentConfig {
     AgentConfig {
+        fan_in_policy: Default::default(),
         id,
         workspace_id,
         provider_kind,

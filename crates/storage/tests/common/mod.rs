@@ -23,6 +23,7 @@ pub fn workspace(id: WorkspaceId) -> Workspace {
 
 pub fn agent(id: AgentId, workspace_id: WorkspaceId, provider_kind: ProviderKind) -> AgentConfig {
     AgentConfig {
+        fan_in_policy: Default::default(),
         id,
         workspace_id,
         name: format!("agent {id}"),
@@ -58,6 +59,7 @@ pub fn edge(
     workspace_id: Option<WorkspaceId>,
 ) -> AgentEdge {
     AgentEdge {
+        handoff_format: Default::default(),
         id: EdgeId(Uuid::from_u128(id)),
         workspace_id,
         source_agent_id: source,

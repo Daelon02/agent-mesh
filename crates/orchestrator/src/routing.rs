@@ -2,11 +2,101 @@ use crate::{
     catalog::busy, ApprovalDecision, MeshOrchestrator, OrchestratorEvent as Event, PendingApproval,
     State,
 };
+use core_domain::{contains_credentials, FanInPolicy, HandoffFormat};
 use core_domain::{
     AgentEdge, AgentId, AppError, AppResult, ChatId, EdgeId, EdgeMode, MessageId, MessageOrigin,
     RunId,
 };
 use std::collections::VecDeque;
+
+const BRIEF_LIMIT: usize = 1500;
+
+fn clean_name(name: &str) -> String {
+    if contains_credentials(name) {
+        return "Agent".into();
+    }
+    name.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '[' | ']'))
+        .take(80)
+        .collect()
+}
+
+fn structured_brief(text: &str) -> String {
+    let labels = ["Task", "Output", "Decisions", "Constraints", "Open Issues"];
+    let mut parts: [String; 5] = Default::default();
+    let mut section = 1;
+    for raw in text.lines().filter(|s| !contains_credentials(s)) {
+        let line = raw.trim().trim_start_matches(['#', '*', '-', ' ']).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (head, tail) = line.split_once(':').unwrap_or((line, ""));
+        let heading = match head.trim_matches(['*', ' ']).to_lowercase().as_str() {
+            "task" | "goal" | "завдання" | "мета" => Some(0),
+            "output" | "result" | "результат" => Some(1),
+            "decisions" | "decision" | "рішення" => Some(2),
+            "constraints" | "constraint" | "обмеження" => Some(3),
+            "open issues" | "issues" | "відкриті питання" => Some(4),
+            _ => None,
+        };
+        let mut body = line;
+        if let Some(i) = heading {
+            section = i;
+            body = tail.trim_start_matches(['*', ' ']);
+        }
+        if body.is_empty() {
+            continue;
+        }
+        let lower = body.to_lowercase();
+        let i = if heading.is_some() {
+            section
+        } else if body.ends_with('?') || lower.contains("todo") {
+            4
+        } else if lower.contains("must ") || lower.contains("never ") || lower.contains("не можна")
+        {
+            3
+        } else if lower.contains("decided") || lower.contains("виріш") {
+            2
+        } else {
+            section
+        };
+        const SECTION_LIMITS: [usize; 5] = [185, 485, 220, 200, 165];
+        let limit = SECTION_LIMITS[i];
+        let part = &mut parts[i];
+        let remaining = limit.saturating_sub(part.chars().count());
+        if remaining < 3 {
+            continue;
+        }
+        if !part.is_empty() {
+            part.push(' ');
+        }
+        part.extend(body.chars().take(limit - part.chars().count()));
+    }
+    labels
+        .into_iter()
+        .zip(parts)
+        .map(|(label, value)| format!("{label}: {}", if value.is_empty() { "—" } else { &value }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn edge_prompt(edge: &AgentEdge, message: &core_domain::ChatMessage, name: &str) -> String {
+    if edge.handoff_format == HandoffFormat::FullText {
+        return render_forwarded_prompt(edge.transform_template.as_deref(), &message.content, name);
+    }
+    let name = clean_name(name);
+    let tag = format!(
+        "[Source: {name} · msg {}]",
+        &message.id.0.simple().to_string()[24..]
+    );
+    let body = structured_brief(&message.content);
+    let prompt = render_forwarded_prompt(edge.transform_template.as_deref(), &body, &name);
+    let content: String = prompt
+        .chars()
+        .take(BRIEF_LIMIT - tag.chars().count() - 2)
+        .collect();
+    format!("{content}\n\n{tag}")
+}
 
 pub(super) struct QueuedForward {
     message: MessageId,
@@ -97,10 +187,11 @@ impl MeshOrchestrator {
         let mut state = self.state.lock().await;
         let key = (source_message_id, edge_id);
         let Some(approval) = state.pending.get(&key).map(|(approval, _)| *approval) else {
-            if self
-                .repo
-                .delivery_exists(source_message_id, edge_id)
-                .await?
+            if state.barriers.values().any(|b| b.has_delivery(key))
+                || self
+                    .repo
+                    .delivery_exists(source_message_id, edge_id)
+                    .await?
             {
                 return Ok(None);
             }
@@ -180,13 +271,19 @@ impl MeshOrchestrator {
         let edge = match existing {
             Some(edge) => edge,
             None if approved.is_none() => {
-                self.create_edge_locked(source, target, EdgeMode::Manual, None)
-                    .await?
+                self.create_edge_locked(
+                    source,
+                    target,
+                    EdgeMode::Manual,
+                    None,
+                    HandoffFormat::FullText,
+                )
+                .await?
             }
             None => return Err(AppError::Graph("approval route changed".into())),
         };
         let key = (answer.id, edge.id);
-        if self.repo.delivery_exists(answer.id, edge.id).await? {
+        if state.buffered(target, key) || self.repo.delivery_exists(answer.id, edge.id).await? {
             return Err(AppError::Validation(
                 "This reply was already sent to that agent.".into(),
             ));
@@ -215,9 +312,14 @@ impl MeshOrchestrator {
         };
         let id = chat.id;
         let name = self.get_agent(source).await?.name;
+        let content = if edge.handoff_format == HandoffFormat::StructuredBrief {
+            edge_prompt(&edge, &answer, &name)
+        } else {
+            answer.content
+        };
         let prompt = format!(
             "Context from {name}:\n{}\n\nInstruction:\n{}",
-            answer.content,
+            content,
             instruction.trim()
         );
         let origin = MessageOrigin::Forwarded {
@@ -230,6 +332,7 @@ impl MeshOrchestrator {
             agent,
             chat,
             crate::runs::UserInput {
+                extra_sources: Vec::new(),
                 composer: Some(composer),
                 prompt,
                 files,
@@ -394,6 +497,24 @@ impl MeshOrchestrator {
         }
         let source = self.get_agent(edge.source_agent_id).await?;
         let target = self.get_agent(edge.target_agent_id).await?;
+        let key = (source_message_id, edge.id);
+        if state.buffered(target.id, key)
+            || self
+                .repo
+                .delivery_exists(source_message_id, edge.id)
+                .await?
+        {
+            return Ok(None);
+        }
+        let wait = target.fan_in_policy == FanInPolicy::WaitForAllUpstream
+            && edge.mode != EdgeMode::Manual;
+        let target_chat_id = target_chat_id.or_else(|| {
+            if wait {
+                state.barrier_chat(target.id)
+            } else {
+                None
+            }
+        });
         let chat = match target_chat_id {
             Some(id) => self.get_chat(id).await?,
             None => match self.repo.latest_chat(target.id).await? {
@@ -421,37 +542,33 @@ impl MeshOrchestrator {
                 });
                 return Ok(None);
             }
-            if self
-                .repo
-                .delivery_exists(source_message_id, source_edge_id)
-                .await?
-            {
-                return Ok(None);
-            }
             return Err(busy());
         }
-        let prompt = render_forwarded_prompt(
-            edge.transform_template.as_deref(),
-            &message.content,
-            &source.name,
-        );
-        let origin = MessageOrigin::Forwarded {
-            source_message_id,
-            source_edge_id,
-        };
-        self.start(
-            state,
-            target,
-            chat,
-            crate::runs::UserInput {
-                composer: None,
-                prompt,
-                files: Vec::new(),
-            },
-            origin,
-            hop.saturating_add(1),
-        )
-        .await
+        let prompt = edge_prompt(edge, &message, &source.name);
+        if wait {
+            let route = PendingApproval {
+                source_message_id,
+                edge_id: edge.id,
+                source_chat_id: source_chat.id,
+                source_agent_id: source.id,
+                target_agent_id: target.id,
+                hop,
+            };
+            return self
+                .buffer_input(
+                    state,
+                    target,
+                    chat,
+                    crate::fan_in::Arrival {
+                        route,
+                        name: clean_name(&source.name),
+                        prompt,
+                    },
+                )
+                .await;
+        }
+        self.launch_forward(state, target, chat, prompt, &[key], hop)
+            .await
     }
 }
 

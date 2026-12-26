@@ -34,6 +34,8 @@ pub struct ModelDescriptor {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfig {
+    #[serde(default)]
+    pub fan_in_policy: FanInPolicy,
     pub id: AgentId,
     pub workspace_id: WorkspaceId,
     pub name: String,
@@ -92,6 +94,8 @@ pub struct ChatMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentEdge {
+    #[serde(default)]
+    pub handoff_format: HandoffFormat,
     pub id: EdgeId,
     /// Some for agents in the same project, None for cross-project links.
     pub workspace_id: Option<WorkspaceId>,
@@ -137,4 +141,60 @@ pub enum ChatChange {
     PinAfter(ChatId),
     Group(ChatGroup),
     Model(Option<ModelId>),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum FanInPolicy {
+    #[default]
+    Immediate,
+    WaitForAllUpstream,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum HandoffFormat {
+    #[default]
+    FullText,
+    StructuredBrief,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum MemoryKind {
+    Decision,
+    Constraint,
+    Stack,
+    Pitfall,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMemoryEntry {
+    pub id: crate::ProjectMemoryId,
+    pub workspace_id: WorkspaceId,
+    pub kind: MemoryKind,
+    pub title: String,
+    pub content: String,
+    pub source_message_id: Option<MessageId>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl ProjectMemoryEntry {
+    pub const TITLE_LIMIT: usize = 160;
+    pub const CONTENT_LIMIT: usize = 4096;
+    pub fn validate(&self) -> crate::AppResult<()> {
+        for (s, limit) in [
+            (&self.title, Self::TITLE_LIMIT),
+            (&self.content, Self::CONTENT_LIMIT),
+        ] {
+            if s.trim().is_empty()
+                || s.chars().count() > limit
+                || s.chars().any(char::is_control)
+                || crate::contains_credentials(s)
+            {
+                return Err(crate::AppError::Validation(
+                    "Invalid memory entry or inline credentials".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }

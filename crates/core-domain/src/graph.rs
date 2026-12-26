@@ -60,6 +60,7 @@ mod tests {
 
     fn edge(source: AgentId, target: AgentId) -> AgentEdge {
         AgentEdge {
+            handoff_format: Default::default(),
             id: EdgeId(Uuid::from_u128(
                 source.0.as_u128() << 64 | target.0.as_u128(),
             )),

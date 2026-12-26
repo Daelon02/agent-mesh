@@ -14,6 +14,7 @@ mod icons;
 mod import;
 mod kb;
 mod limits;
+mod memory;
 mod mission;
 mod palette;
 mod plugins;
@@ -154,6 +155,9 @@ enum Msg {
     Source(AgentId),
     Target(AgentId),
     Mode(EdgeMode),
+    Format(HandoffFormat),
+    Policy(FanInPolicy),
+    Memory(memory::Input),
     Hops(String),
     Template(String),
     SaveEdge,
@@ -189,6 +193,7 @@ struct LoginAttempt {
 struct App {
     nav: Navigation,
     context: context::State,
+    memory: Option<memory::Editor>,
     inspector: Option<(ChatId, view::InspectorTab)>,
     mission: mission::Mission,
     palette: Option<palette::Palette>,
@@ -246,6 +251,7 @@ impl App {
         let app = Self {
             nav: Navigation::default(),
             context: Default::default(),
+            memory: None,
             inspector: None,
             mission: Default::default(),
             palette: None,
@@ -1092,6 +1098,8 @@ impl App {
             }
             Msg::Source(a) => self.graph.editor.source = Some(a),
             Msg::Target(a) => self.graph.editor.target = Some(a),
+            Msg::Memory(input) => return self.memory_update(input),
+            Msg::Format(format) => self.graph.editor.format = format,
             Msg::Mode(mode) => self.graph.editor.mode = mode,
             Msg::Hops(n) => self.graph.editor.hops = n,
             Msg::Template(t) => self.graph.editor.template = t,
@@ -1129,6 +1137,7 @@ impl App {
                             };
                         }
                         Msg::Endpoint(s) => f.endpoint = s,
+                        Msg::Policy(policy) => f.policy = policy,
                         Msg::System(a) => f.system.perform(a),
                         _ => {}
                     }

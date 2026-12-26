@@ -16,6 +16,7 @@ const CHANNEL_SIZE: usize = 32;
 const CANCEL_GRACE: Duration = Duration::from_secs(20);
 
 pub(super) struct UserInput {
+    pub extra_sources: Vec<crate::Delivery>,
     pub composer: Option<crate::DraftKey>,
     pub prompt: String,
     pub files: Vec<Attachment>,
@@ -94,6 +95,7 @@ impl MeshOrchestrator {
         self.send_direct(
             composer.chat,
             UserInput {
+                extra_sources: Vec::new(),
                 composer: Some(composer),
                 prompt: prompt.into(),
                 files,
@@ -112,6 +114,7 @@ impl MeshOrchestrator {
         self.send_direct(
             chat_id,
             UserInput {
+                extra_sources: Vec::new(),
                 composer: None,
                 prompt,
                 files,
@@ -201,7 +204,7 @@ impl MeshOrchestrator {
             created_at: now_ms()?,
         };
         if !self
-            .commit_composer(&input, &records, user.composer)
+            .commit_composer(&input, &records, user.composer, &user.extra_sources)
             .await?
         {
             return Ok(None);
@@ -369,8 +372,10 @@ impl MeshOrchestrator {
         _=job.cancel.cancelled()=>return Err(AppError::Cancelled),
         r=self.prepare_tools(&job.agent,job.chat.id,job.run_id,job.cancel.clone(),&mut request)=>r?
         };
+        let memory = self.memory_prefix(job.agent.workspace_id).await?;
         let system = [
             rules.as_str(),
+            memory.as_str(),
             skills.as_str(),
             job.agent.system_prompt.as_str(),
         ]

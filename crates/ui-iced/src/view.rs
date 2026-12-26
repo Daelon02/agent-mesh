@@ -441,6 +441,25 @@ impl<T> Display for Choice<T> {
         f.write_str(&self.1)
     }
 }
+fn policy_pick(
+    lang: UiLanguage,
+    current: FanInPolicy,
+    change: impl Fn(FanInPolicy) -> Msg + 'static,
+) -> Ui<'static> {
+    pick(
+        vec![
+            Choice(FanInPolicy::Immediate, lang.tr("Immediate").into()),
+            Choice(
+                FanInPolicy::WaitForAllUpstream,
+                lang.tr("Wait for all upstream (Synthesizer)").into(),
+            ),
+        ],
+        Some(current),
+        lang.tr("Fan-in mode"),
+        change,
+    )
+}
+
 fn pick<T: Clone + Eq + 'static>(
     choices: Vec<Choice<T>>,
     selected: Option<T>,
@@ -1074,6 +1093,9 @@ impl App {
                 ));
                 }
             }
+            fields = fields
+                .push(section(lang.tr("Fan-in mode")))
+                .push(policy_pick(lang, f.policy, Msg::Policy));
             fields = fields.push(section(lang.tr("System prompt"))).push(
                 text_editor(&f.system)
                     .height(110)
@@ -1299,10 +1321,15 @@ impl App {
                     }
                     if m.role == MessageRole::Assistant {
                         if !m.content.trim().is_empty() {
-                            badges = badges.push(message_action(
-                                lang.tr("Save to KB").into(),
-                                Msg::Kb(kb::Input::FromChat(m.id)),
-                            ));
+                            badges = badges
+                                .push(message_action(
+                                    lang.tr("Pin decision").into(),
+                                    Msg::Memory(memory::Input::New(id, Some(m.id))),
+                                ))
+                                .push(message_action(
+                                    lang.tr("Save to KB").into(),
+                                    Msg::Kb(kb::Input::FromChat(m.id)),
+                                ));
                         }
                         for e in &outgoing {
                             if !delivered.contains(&e.id) {
@@ -1647,6 +1674,19 @@ impl App {
             pick(agents.clone(), editor.source, lang.tr("From"), Msg::Source),
             section(lang.tr("Target agent")),
             pick(agents, editor.target, lang.tr("To"), Msg::Target),
+            section(lang.tr("Handoff format")),
+            pick(
+                vec![
+                    Choice(HandoffFormat::FullText, lang.tr("Full text").into()),
+                    Choice(
+                        HandoffFormat::StructuredBrief,
+                        lang.tr("Structured brief").into()
+                    )
+                ],
+                Some(editor.format),
+                lang.tr("Handoff format"),
+                Msg::Format
+            ),
             section(lang.tr("Delivery")),
             row![
                 tab(
@@ -1694,12 +1734,30 @@ impl App {
                 Msg::Open(Dialog::Remove(Entity::Edge(id))),
             ));
         }
+        side = side.push(save);
+        if let Some(agent) = editor
+            .target
+            .or(d.selection.agent)
+            .and_then(|id| d.agent(id))
+            .filter(|a| g.visible(Some(a.workspace_id)))
+        {
+            let id = agent.id;
+            side = side
+                .push(iced::widget::rule::horizontal(10))
+                .push(section(&format!(
+                    "{} · {}",
+                    lang.tr("Fan-in mode"),
+                    short(&agent.name, 18)
+                )))
+                .push(policy_pick(lang, agent.fan_in_policy, move |p| {
+                    Msg::Run(Action::Policy(id, p))
+                }));
+        }
         side = side
-            .push(save)
             .push(iced::widget::rule::horizontal(10))
             .push(section(lang.tr("Connections")));
         for edge in d.graph.edges.iter().filter(|e| g.visible(e.workspace_id)) {
-            let (label, c) = graph::label(lang, edge.mode);
+            let (label, c) = graph::edge_label(lang, edge);
             let name = format!(
                 "{} → {}",
                 short(d.name(lang, edge.source_agent_id), 13),
@@ -1736,7 +1794,15 @@ impl App {
         } else if activity {
             self.activity_panel(d, true)
         } else {
-            scrollable(container(side).width(Fill).padding(16))
+            let mut group = column![].spacing(12);
+            for w in &d.graph.fan_in_waiting {
+                if d.agent(w.target_agent_id)
+                    .is_some_and(|a| g.visible(Some(a.workspace_id)))
+                {
+                    group = group.push(self.waiting_card(d, w));
+                }
+            }
+            scrollable(container(group.push(side)).width(Fill).padding(16))
                 .height(Fill)
                 .into()
         };

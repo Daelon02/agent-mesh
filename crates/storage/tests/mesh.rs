@@ -969,3 +969,105 @@ async fn migration_17_summaries_are_scoped_forked_and_cascade() -> AppResult<()>
     assert!(r.load_chat_summary(source.id).await?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn decision_quality_v18_round_trip_and_workspace_scoping() -> AppResult<()> {
+    let db = memory().await?;
+    let version: i64 = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE description='decision quality' AND success",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    assert_eq!(version, 18);
+    projects(&db).await?;
+    let mut a = db.get_agent(A).await?;
+    assert_eq!(a.fan_in_policy, FanInPolicy::Immediate);
+    a.fan_in_policy = FanInPolicy::WaitForAllUpstream;
+    db.update_agent(&a).await?;
+    assert_eq!(db.get_agent(A).await?, a);
+    let mut link = edge(33, B, A, Some(FIRST));
+    db.create_edge(&link).await?;
+    assert_eq!(
+        db.get_edge(link.id).await?.handoff_format,
+        HandoffFormat::FullText
+    );
+    link.handoff_format = HandoffFormat::StructuredBrief;
+    db.update_edge(&link).await?;
+    assert_eq!(db.get_edge(link.id).await?, link);
+    db.create_chat(&chat(A)).await?;
+    let msg = message(100, A, MessageOrigin::Direct);
+    db.insert_message(&msg).await?;
+    let mut entry = ProjectMemoryEntry {
+        id: ProjectMemoryId(A.0),
+        workspace_id: FIRST,
+        kind: MemoryKind::Decision,
+        title: "Database".into(),
+        content: "SQLite".into(),
+        source_message_id: Some(msg.id),
+        created_at: NOW,
+        updated_at: NOW,
+    };
+    for invalid in [
+        "  ".into(),
+        "a\nb".into(),
+        "x".repeat(4097),
+        "access_token = placeholder".into(),
+    ] {
+        assert!(db
+            .save_project_memory(&ProjectMemoryEntry {
+                content: invalid,
+                ..entry.clone()
+            })
+            .await
+            .is_err());
+    }
+    assert!(db
+        .save_project_memory(&ProjectMemoryEntry {
+            workspace_id: SECOND,
+            ..entry.clone()
+        })
+        .await
+        .is_err());
+    db.save_project_memory(&entry).await?;
+    entry.kind = MemoryKind::Stack;
+    entry.content.push_str(" WAL");
+    db.save_project_memory(&entry).await?;
+    assert_eq!(db.list_project_memory(FIRST).await?, [entry.clone()]);
+    db.delete_message(msg.id).await?;
+    entry.source_message_id = None;
+    assert_eq!(db.list_project_memory(FIRST).await?, [entry.clone()]);
+    db.delete_project_memory(entry.id).await?;
+    assert!(db.list_project_memory(FIRST).await?.is_empty());
+    db.save_project_memory(&entry).await?;
+    db.delete_workspace(FIRST).await?;
+    assert!(db.list_project_memory(FIRST).await?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn older_agent_and_edge_json_keep_immediate_full_text_defaults() -> AppResult<()> {
+    let decode_error = |e: serde_json::Error| AppError::Storage(e.to_string());
+    let a = agent(A, FIRST, ProviderKind::ChatGpt);
+    let link = edge(99, A, B, Some(FIRST));
+    let mut legacy = serde_json::to_value(&a).map_err(decode_error)?;
+    let mut legacy_link = serde_json::to_value(&link).map_err(decode_error)?;
+    for (json, key) in [
+        (&mut legacy, "fan_in_policy"),
+        (&mut legacy_link, "handoff_format"),
+    ] {
+        assert!(json
+            .as_object_mut()
+            .and_then(|obj| obj.remove(key))
+            .is_some());
+    }
+    assert_eq!(
+        serde_json::from_value::<AgentConfig>(legacy).map_err(decode_error)?,
+        a
+    );
+    assert_eq!(
+        serde_json::from_value::<AgentEdge>(legacy_link).map_err(decode_error)?,
+        link
+    );
+    Ok(())
+}

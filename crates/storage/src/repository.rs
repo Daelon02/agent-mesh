@@ -32,6 +32,15 @@ pub struct MessageLink {
 pub trait MeshRepository:
     Send + Sync + crate::PluginRepository + crate::ApiServiceRepository + crate::KnowledgeRepository
 {
+    async fn list_project_memory(
+        &self,
+        workspace: WorkspaceId,
+    ) -> AppResult<Vec<core_domain::ProjectMemoryEntry>>;
+    async fn save_project_memory(&self, entry: &core_domain::ProjectMemoryEntry) -> AppResult<()>;
+    async fn delete_project_memory(
+        &self,
+        id: core_domain::ProjectMemoryId,
+    ) -> AppResult<WorkspaceId>;
     async fn load_chat_summary(&self, chat: ChatId) -> AppResult<Option<core_domain::ChatSummary>>;
     async fn save_chat_summary(&self, summary: &core_domain::ChatSummary) -> AppResult<()>;
     async fn clear_chat_summary(&self, chat: ChatId) -> AppResult<()>;
@@ -140,6 +149,18 @@ pub trait MeshRepository:
         records: &[AttachmentRecord<'_>],
         composer: Option<ChatId>,
         receipt: Option<(core_domain::ApiServiceId, core_domain::ApiUsage)>,
+    ) -> AppResult<bool> {
+        self.commit_with_sources(&[], value, records, composer, receipt)
+            .await
+    }
+
+    async fn commit_with_sources(
+        &self,
+        extra: &[(MessageId, EdgeId)],
+        value: &ChatMessage,
+        records: &[AttachmentRecord<'_>],
+        composer: Option<ChatId>,
+        receipt: Option<(core_domain::ApiServiceId, core_domain::ApiUsage)>,
     ) -> AppResult<bool>;
     /// Bounded excerpts for the chat directory. No attachment bodies or thumbnails.
     async fn draft_previews(&self) -> AppResult<Vec<(ChatId, String)>>;
@@ -199,6 +220,7 @@ pub trait MeshRepository:
     async fn list_edges(&self, workspace: WorkspaceId) -> AppResult<Vec<AgentEdge>>;
     /// All internal and cross-project edges, for global routing and cycle checks.
     async fn list_all_edges(&self) -> AppResult<Vec<AgentEdge>>;
+    async fn list_incoming_edges(&self, target: AgentId) -> AppResult<Vec<AgentEdge>>;
     async fn list_outgoing_edges(&self, agent: AgentId) -> AppResult<Vec<AgentEdge>>;
     async fn update_edge(&self, value: &AgentEdge) -> AppResult<()>;
     async fn delete_edge(&self, id: EdgeId) -> AppResult<()>;

@@ -4,6 +4,7 @@ use iced::widget::column;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Lineage,
+    Memory,
     Artifacts,
 }
 
@@ -27,6 +28,7 @@ impl App {
         let mut tabs = row![].spacing(4);
         for (label, kind) in [
             (lang.tr("Lineage"), InspectorTab::Lineage),
+            (lang.tr("Memory"), InspectorTab::Memory),
             (lang.tr("Artifacts"), InspectorTab::Artifacts),
         ] {
             tabs = tabs.push(tab(label, Msg::Inspect(id, kind), kind == page));
@@ -35,6 +37,7 @@ impl App {
             InspectorTab::Lineage => column![self.summary_panel(id), lineage(lang, d, chat)]
                 .spacing(12)
                 .into(),
+            InspectorTab::Memory => self.memory_panel(d, chat),
             InspectorTab::Artifacts => artifacts(lang, d, chat),
         };
         let body = column![
@@ -116,7 +119,7 @@ fn lineage(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
                 continue;
             };
             empty = false;
-            let (label, color) = graph::label(lang, edge.mode);
+            let (label, color) = graph::edge_label(lang, edge);
             let target = related
                 .get(&edge.id)
                 .and_then(|id| d.chat(*id))
@@ -485,4 +488,94 @@ pub(super) fn mention_menu(
             .style(|_| panel(PANEL))
             .into(),
     )
+}
+
+fn memory_kind(l: UiLanguage, k: MemoryKind) -> &'static str {
+    l.tr(match k {
+        MemoryKind::Decision => "Decision",
+        MemoryKind::Constraint => "Constraint",
+        MemoryKind::Stack => "Stack",
+        MemoryKind::Pitfall => "Pitfall",
+    })
+}
+
+impl App {
+    fn memory_panel(&self, d: &Data, chat: &ChatThread) -> Ui<'_> {
+        use memory::Input as M;
+        let l = self.language();
+        let id = chat.id;
+        let tokens = d.budgets.get(&id).map_or(0, |b| b.memory_tokens);
+        let mut list = column![
+            title(l.tr("Project memory"), 16),
+            note(localized!(
+                l,
+                "~{tokens} / 1500 tokens",
+                "~{tokens} / 1500 токенів"
+            )),
+            note(l.tr("Shared with every agent in this project."))
+        ]
+        .spacing(9);
+        if let Some(ed) = self.memory.as_ref().filter(|e| e.chat == id) {
+            let kinds = [
+                MemoryKind::Decision,
+                MemoryKind::Constraint,
+                MemoryKind::Stack,
+                MemoryKind::Pitfall,
+            ];
+            list = list
+                .push(pick(
+                    kinds
+                        .into_iter()
+                        .map(|k| Choice(k, memory_kind(l, k).into()))
+                        .collect(),
+                    Some(ed.kind),
+                    l.tr("Kind"),
+                    |kind| Msg::Memory(M::Kind(kind)),
+                ))
+                .push(
+                    text_input(l.tr("Title"), &ed.title)
+                        .style(field_style)
+                        .size(14)
+                        .padding(8)
+                        .on_input(|s| Msg::Memory(M::Title(s))),
+                )
+                .push(
+                    text_editor(&ed.body)
+                        .placeholder(l.tr("One concise rule, single line"))
+                        .height(124)
+                        .size(14)
+                        .padding(8)
+                        .on_action(|a| Msg::Memory(M::Body(a))),
+                )
+                .push(
+                    row![
+                        action(l.tr("Save"), Msg::Memory(M::Save)),
+                        link(l.tr("Cancel"), Msg::Memory(M::Cancel))
+                    ]
+                    .spacing(6),
+                );
+        } else {
+            list = list.push(soft(l.tr("+ Add"), Msg::Memory(M::New(id, None))));
+        }
+        let entries = d
+            .agent(chat.agent_id)
+            .and_then(|a| d.memory.get(&a.workspace_id));
+        for entry in entries.into_iter().flatten() {
+            list = list.push(
+                container(
+                    column![
+                        text(memory_kind(l, entry.kind)).color(ACCENT).size(12),
+                        title(entry.title.clone(), 14),
+                        text(entry.content.clone()).size(13).width(Fill),
+                        danger(l.tr("Delete"), Msg::Memory(M::Delete(entry.id)))
+                    ]
+                    .spacing(7),
+                )
+                .width(Fill)
+                .padding(10)
+                .style(|_| panel(PANEL)),
+            );
+        }
+        list.into()
+    }
 }

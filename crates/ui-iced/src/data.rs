@@ -109,6 +109,7 @@ pub struct Data {
     pub restored: HashMap<ChatId, ChatDraft>,
     pub versions: HashMap<ChatId, orchestrator::DraftVersion>,
     pub api_usage: HashMap<MessageId, ApiUsage>,
+    pub memory: HashMap<WorkspaceId, Vec<ProjectMemoryEntry>>,
     pub budgets: HashMap<ChatId, ContextBreakdown>,
     pub summaries: HashMap<ChatId, ChatSummary>,
     pub outputs: HashMap<ChatId, Vec<ToolArtifact>>,
@@ -457,6 +458,15 @@ impl Data {
                     let (version, draft) = engine.draft_snapshot(id).await?;
                     data.versions.insert(id, version);
                     data.restored.insert(id, draft);
+                }
+                if let Some(ws) = data
+                    .chat(id)
+                    .and_then(|c| data.agent(c.agent_id))
+                    .map(|a| a.workspace_id)
+                {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = data.memory.entry(ws) {
+                        slot.insert(engine.list_project_memory(ws).await?);
+                    }
                 }
                 data.budgets
                     .insert(id, engine.estimate_context(id, "").await?);

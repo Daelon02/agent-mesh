@@ -1049,3 +1049,88 @@ async fn context_meter_summary_editor_and_tool_artifacts_in_both_languages() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn decision_quality_graph_memory_pin_and_budget_bilingual() -> AppResult<()> {
+    use crate::memory::Input;
+    let (e, mut sel) = fixture().await?;
+    sel.split = None;
+    let ws = e.get_agent(A).await?.workspace_id;
+    e.set_fan_in_policy(C, FanInPolicy::WaitForAllUpstream)
+        .await?;
+    let link = e
+        .create_edge_with_format(
+            A,
+            C,
+            EdgeMode::Auto { max_hops: 3 },
+            None,
+            HandoffFormat::StructuredBrief,
+        )
+        .await?;
+    let source = MessageId(uuid::Uuid::from_u128(10));
+    e.pin_message_as_decision(ws, source, MemoryKind::Decision, "Pilot")
+        .await?;
+    let mut d = Data::load(&e, sel).await?;
+    d.graph.fan_in_waiting.push(orchestrator::FanInWaiting {
+        target_agent_id: C,
+        received: 1,
+        expected: 2,
+    });
+    let tokens = d.budgets[&CHAT].memory_tokens;
+    assert!(tokens > 0);
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    app.selection = sel;
+    app.feed.replace(d);
+    for (lang, suffix) in [(UiLanguage::English, "en"), (UiLanguage::Ukrainian, "uk")] {
+        app.settings.values.ui_language = lang;
+        app.tab = Tab::Graph;
+        app.graph.edit(&app.feed.data, Some(link.id));
+        assert_eq!(app.graph.editor.format, HandoffFormat::StructuredBrief);
+        capture(&app, 1320, 840, &format!("council-{suffix}"))?;
+        let graph = check_frame(&app, "graph-wait", &[], 1., None)?;
+        assert!(graph.iter().any(|s| s.contains(lang.tr("Run now"))));
+        app.tab = Tab::Inbox;
+        capture(&app, 1060, 690, &format!("waiting-{suffix}"))?;
+        app.tab = Tab::Chats;
+        app.inspector = None;
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+        let mut ui = UserInterface::build(
+            app.view(),
+            Size::new(1060., 690.),
+            Default::default(),
+            &mut renderer,
+        );
+        ui.draw(
+            &mut renderer,
+            &view::theme(app.settings.values.theme_preset),
+            &Default::default(),
+            Cursor::Unavailable,
+        );
+        let p = paragraph_origin(&mut renderer, "~")?;
+        let pin = paragraph_origin(&mut renderer, lang.tr("Pin decision"))?;
+        drop(ui);
+        let tooltip = check_frame(
+            &app,
+            &format!("meter-{suffix}"),
+            &[(p.x + 3., p.y + 3.)],
+            1.,
+            None,
+        )?;
+        let expected = format!("{} {tokens}", lang.tr("Memory"));
+        assert!(tooltip.iter().any(|line| line.contains(&expected)));
+        let at = Point::new(pin.x + 3., pin.y + 3.);
+        assert!(
+            matches!(gesture(&app,at,at).as_slice(),[Msg::Memory(Input::New(CHAT,Some(id)))] if *id==source)
+        );
+        let _ = app.update(Msg::Memory(Input::New(CHAT, Some(source))));
+        assert!(app
+            .memory
+            .as_ref()
+            .is_some_and(|ed| ed.body.text().contains("customer cohort")));
+        capture(&app, 1320, 900, &format!("pin-{suffix}"))?;
+        let _ = app.update(Msg::Memory(Input::Cancel));
+        capture(&app, 1060, 690, &format!("memory-{suffix}"))?;
+    }
+    Ok(())
+}

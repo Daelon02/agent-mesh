@@ -9,6 +9,7 @@ use iced::{
 const W: f32 = 212.;
 const H: f32 = 112.;
 pub struct Editor {
+    pub format: HandoffFormat,
     pub id: Option<EdgeId>,
     pub source: Option<AgentId>,
     pub target: Option<AgentId>,
@@ -22,6 +23,7 @@ impl Default for Editor {
             id: None,
             source: None,
             target: None,
+            format: HandoffFormat::FullText,
             mode: EdgeMode::Manual,
             hops: "3".into(),
             template: String::new(),
@@ -51,6 +53,7 @@ impl Editor {
             source,
             target,
             mode,
+            self.format,
             (!self.template.is_empty()).then(|| self.template.to_owned()),
         ))
     }
@@ -119,6 +122,7 @@ impl Graph {
                 source: Some(e.source_agent_id),
                 target: Some(e.target_agent_id),
                 mode: e.mode,
+                format: e.handoff_format,
                 hops: if let EdgeMode::Auto { max_hops } = e.mode {
                     max_hops.to_string()
                 } else {
@@ -195,9 +199,16 @@ impl Curve {
         };
         let start = a + axis * half;
         let end = b - axis * half;
-        let reach = (gap * 0.48).clamp(18., 220.);
-        // A shallow arch keeps collinear ports visible in Tiny Skia too.
-        let bend = normal * (32. - cross * 0.35).max(0.);
+        // On long, nearly horizontal links the midpoint often crosses the
+        // intermediate card. Lift the label and curve together so pointer
+        // hit-testing and the drawn pill follow the same path.
+        let arch = if horizontal && gap > W + 60. {
+            (132. - cross).max(0.)
+        } else {
+            0.
+        };
+        let reach = (gap * 0.48).clamp(18., if arch > 32. { 48. } else { 220. });
+        let bend = normal * (32. - cross * 0.35).max(arch);
         Self {
             start,
             end,
@@ -218,9 +229,11 @@ impl Curve {
             p.bezier_curve_to(self.first, self.last, self.end);
         })
     }
-    fn hit(self, p: Point, scale: f32, tall: bool) -> bool {
+    fn hit(self, p: Point, scale: f32, tall: bool, width: f32) -> bool {
         let mid = self.at(0.5);
-        if (mid.x - p.x).abs() < 39. && (mid.y - p.y).abs() < if tall { 20. } else { 13. } {
+        if (mid.x - p.x).abs() < width / 2. + 2.
+            && (mid.y - p.y).abs() < if tall { 20. } else { 13. }
+        {
             return true;
         }
         let radius = 7. / scale;
@@ -247,6 +260,19 @@ impl Curve {
         }
         false
     }
+}
+
+fn pill_width(label: &str) -> f32 {
+    (label.chars().count() as f32 * 7.5 + 16.).max(62.)
+}
+
+pub fn edge_label(lang: UiLanguage, edge: &AgentEdge) -> (String, Color) {
+    let (mut name, c) = label(lang, edge.mode);
+    if edge.handoff_format == HandoffFormat::StructuredBrief {
+        name.push_str(" · ");
+        name.push_str(lang.tr("Brief"));
+    }
+    (name, c)
 }
 
 pub fn label(lang: UiLanguage, mode: EdgeMode) -> (String, Color) {
@@ -410,6 +436,7 @@ impl<'a> Board<'a> {
                     p,
                     cam.scale,
                     self.active.contains(&e.id) || self.queued.contains(&e.id),
+                    pill_width(&edge_label(self.lang, e).0),
                 )
                 .then_some(e.id)
         })
@@ -604,7 +631,7 @@ impl canvas::Program<Msg> for Board<'_> {
             Some((
                 pos(e.source_agent_id)?,
                 pos(e.target_agent_id)?,
-                label(lang, e.mode),
+                edge_label(lang, e),
                 self.active.contains(&e.id),
                 self.queued.contains(&e.id),
                 self.graph.editor.id == Some(e.id),
@@ -650,7 +677,7 @@ impl canvas::Program<Msg> for Board<'_> {
                 c,
             );
             let mid = curve.at(0.5);
-            let width = (label.chars().count() as f32 * 7.5 + 16.).max(62.);
+            let width = pill_width(&label);
             let tall = active || queued;
             let height = if tall { 38. } else { 22. };
             box_at(
@@ -688,6 +715,13 @@ impl canvas::Program<Msg> for Board<'_> {
                 });
             }
         }
+        let waiting: HashMap<_, _> = self
+            .data
+            .graph
+            .fan_in_waiting
+            .iter()
+            .map(|w| (w.target_agent_id, w))
+            .collect();
         for n in &self.data.graph.nodes {
             let a = &n.agent;
             let Some(p) = pos(a.id) else { continue };
@@ -756,7 +790,34 @@ impl canvas::Program<Msg> for Board<'_> {
                 MUTED,
             );
             f.fill(&Path::circle(p + Vector::new(19., 91.), 4.), c);
-            write(&mut f, p + Vector::new(30., 82.), state, 13., c);
+            let sync = a.fan_in_policy == FanInPolicy::WaitForAllUpstream;
+            write(
+                &mut f,
+                p + Vector::new(30., 82.),
+                if sync {
+                    short(state, 11)
+                } else {
+                    state.to_string()
+                },
+                13.,
+                c,
+            );
+            if sync {
+                let (label, color) = if let Some(w) = waiting.get(&a.id) {
+                    (
+                        localized!(lang, "Wait {}/{}", "Очік. {}/{}", w.received, w.expected),
+                        AMBER,
+                    )
+                } else {
+                    (lang.tr("Sync").to_owned(), ACCENT)
+                };
+                let badge = p + Vector::new(W - 94., 79.);
+                f.fill(
+                    &Path::rounded_rectangle(badge, Size::new(84., 22.), 6.into()),
+                    Color { a: 0.13, ..color },
+                );
+                write(&mut f, badge + Vector::new(7., 3.), label, 12., color);
+            }
         }
         for base in &self.data.graph.knowledge_bases {
             let Some(p) = kb_pos(base.id) else { continue };
@@ -810,7 +871,16 @@ mod curves {
         assert_eq!(c.at(1.), Point::new(320., H / 2.));
         assert!(c.last.x < c.end.x);
         assert!(c.at(0.5).y < H / 2. - 16.);
-        assert!(!c.hit(Point::new(266., H / 2.), 1., false));
+        assert!(!c.hit(Point::new(266., H / 2.), 1., false, 78.));
+        let long = Curve::new(Point::ORIGIN, Point::new(640., 0.));
+        let mid = long.at(0.5);
+        assert!(mid.y + 19. < 0.);
+        assert!(long.hit(
+            mid + Vector::new(52., 5.),
+            1.,
+            false,
+            pill_width("Auto(3) · Brief")
+        ));
         for scale in [0.15, 1., 2.6] {
             for to in [
                 Point::new(100., 350.),
@@ -818,10 +888,10 @@ mod curves {
                 Point::new(320., 0.),
             ] {
                 let path = Curve::new(Point::ORIGIN, to);
-                assert!(path.hit(path.at(0.2), scale, false));
-                assert!(path.hit(path.at(0.5) + Vector::new(29., 9.), scale, false));
-                assert!(path.hit(path.at(0.9), scale, false));
-                assert!(!path.hit(Point::new(2000., 1000.), scale, false));
+                assert!(path.hit(path.at(0.2), scale, false, 78.));
+                assert!(path.hit(path.at(0.5) + Vector::new(29., 9.), scale, false, 78.));
+                assert!(path.hit(path.at(0.9), scale, false, 78.));
+                assert!(!path.hit(Point::new(2000., 1000.), scale, false, 78.));
             }
         }
     }

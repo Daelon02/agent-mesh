@@ -6,7 +6,9 @@ pub use api::ApiServiceStatus;
 mod catalog;
 mod context;
 mod drafts;
+mod fan_in;
 mod kb;
+mod memory;
 pub use drafts::{DraftKey, DraftVersion};
 mod events;
 mod plugins;
@@ -51,6 +53,7 @@ pub struct MeshOrchestrator {
 
 #[derive(Default)]
 struct State {
+    barriers: HashMap<AgentId, fan_in::FanInBarrier>,
     active: HashMap<ChatId, ActiveRun>,
     last: HashMap<AgentId, RunState>,
     pending: HashMap<Delivery, (PendingApproval, Arc<str>)>,

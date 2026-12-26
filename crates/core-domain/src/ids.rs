@@ -16,6 +16,7 @@ macro_rules! uuid_id {
 }
 
 uuid_id!(WorkspaceId);
+uuid_id!(ProjectMemoryId);
 uuid_id!(KnowledgeBaseId);
 uuid_id!(KnowledgeDocumentId);
 uuid_id!(KnowledgeChunkId);

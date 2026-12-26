@@ -180,10 +180,10 @@ impl SqliteRepository {
         let query = match operation {
             EdgeWrite::Create => sqlx::query(
                 "INSERT INTO agent_edges (id, workspace_id, source_agent_id, target_agent_id,
-                  edge_mode_json, transform_template, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
+                  edge_mode_json, transform_template, handoff_format, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
             EdgeWrite::Update => sqlx::query(
                 "UPDATE agent_edges SET workspace_id = ?2, source_agent_id = ?3, target_agent_id = ?4,
-                  edge_mode_json = ?5, transform_template = ?6 WHERE id = ?1"),
+                  edge_mode_json = ?5, transform_template = ?6, handoff_format = ?7 WHERE id = ?1"),
         };
         let query = query
             .bind(edge.id.to_string())
@@ -191,7 +191,8 @@ impl SqliteRepository {
             .bind(edge.source_agent_id.to_string())
             .bind(edge.target_agent_id.to_string())
             .bind(encode(&edge.mode)?)
-            .bind(&edge.transform_template);
+            .bind(&edge.transform_template)
+            .bind(tag(edge.handoff_format)?);
         let query = match operation {
             EdgeWrite::Create => query.bind(edge.created_at),
             EdgeWrite::Update => query,
@@ -208,6 +209,59 @@ enum EdgeWrite {
 
 #[async_trait]
 impl MeshRepository for SqliteRepository {
+    async fn list_project_memory(
+        &self,
+        workspace: WorkspaceId,
+    ) -> AppResult<Vec<core_domain::ProjectMemoryEntry>> {
+        use sqlx::Row;
+        sqlx::query("SELECT * FROM project_memory WHERE workspace_id=? ORDER BY created_at,id")
+            .bind(workspace.to_string())
+            .try_map(|r| {
+                Ok(core_domain::ProjectMemoryEntry {
+                    id: core_domain::ProjectMemoryId(codec::id(&r, "id")?),
+                    workspace_id: workspace,
+                    kind: codec::variant(&r, "kind")?,
+                    title: r.try_get("title")?,
+                    content: r.try_get("content")?,
+                    source_message_id: r
+                        .try_get::<Option<&str>, _>("source_message_id")?
+                        .map(uuid::Uuid::try_parse)
+                        .transpose()
+                        .map_err(|e| sqlx::Error::Decode(e.into()))?
+                        .map(MessageId),
+                    created_at: r.try_get("created_at")?,
+                    updated_at: r.try_get("updated_at")?,
+                })
+            })
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)
+    }
+    async fn save_project_memory(&self, e: &core_domain::ProjectMemoryEntry) -> AppResult<()> {
+        e.validate()?;
+        changed(sqlx::query("INSERT INTO project_memory(id,workspace_id,kind,title,content,source_message_id,created_at,updated_at)
+            SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE ?6 IS NULL OR EXISTS(
+              SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat_id JOIN agents a ON a.id=c.agent_id
+              WHERE m.id=?6 AND a.workspace_id=?2)
+            ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,
+            source_message_id=excluded.source_message_id,updated_at=excluded.updated_at
+            WHERE project_memory.workspace_id=excluded.workspace_id")
+            .bind(e.id.to_string()).bind(e.workspace_id.to_string()).bind(tag(e.kind)?)
+            .bind(e.title.trim()).bind(e.content.trim()).bind(e.source_message_id.map(|id|id.to_string()))
+            .bind(e.created_at).bind(e.updated_at).execute(&self.pool).await,"project memory or source")
+    }
+    async fn delete_project_memory(
+        &self,
+        id: core_domain::ProjectMemoryId,
+    ) -> AppResult<WorkspaceId> {
+        sqlx::query("DELETE FROM project_memory WHERE id=? RETURNING workspace_id")
+            .bind(id.to_string())
+            .try_map(|r| codec::id(&r, "workspace_id").map(WorkspaceId))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)
+    }
+
     async fn load_chat_summary(&self, chat: ChatId) -> AppResult<Option<core_domain::ChatSummary>> {
         use sqlx::Row;
         let summary=sqlx::query("SELECT through_message_id,summary_text,token_estimate,updated_at FROM chat_summaries WHERE chat_id=?")
@@ -316,6 +370,14 @@ impl MeshRepository for SqliteRepository {
             UNION ALL
             SELECT s.id, s.chat_id, d.id, d.chat_id, d.source_edge_id
             FROM messages d JOIN messages s ON s.id = d.source_message_id WHERE d.chat_id = ?1
+            UNION ALL
+            SELECT s.id, s.chat_id, d.id, d.chat_id, f.source_edge_id
+            FROM messages s JOIN fan_in_sources f ON s.id=f.source_message_id
+            JOIN messages d ON d.id=f.destination_id WHERE s.chat_id=?1
+            UNION ALL
+            SELECT s.id, s.chat_id, d.id, d.chat_id, f.source_edge_id
+            FROM messages d JOIN fan_in_sources f ON d.id=f.destination_id
+            JOIN messages s ON s.id=f.source_message_id WHERE d.chat_id=?1
         )
         SELECT p.*, a.agent_id AS src_agent, b.agent_id AS dst_agent FROM pairs p
         JOIN chats a ON a.id = p.src_chat JOIN chats b ON b.id = p.dst_chat ORDER BY p.dst")
@@ -331,13 +393,26 @@ impl MeshRepository for SqliteRepository {
             source_message_id,
             source_edge_id,
         };
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages WHERE delivery_key = ?)")
-            .bind(origin.delivery_key())
-            .fetch_one(&self.pool)
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE delivery_key = ?
+        UNION ALL SELECT 1 FROM fan_in_sources WHERE source_message_id=? AND source_edge_id=?)",
+        )
+        .bind(origin.delivery_key())
+        .bind(source_message_id.to_string())
+        .bind(source_edge_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn list_incoming_edges(&self, target: AgentId) -> AppResult<Vec<AgentEdge>> {
+        sqlx::query("SELECT * FROM agent_edges WHERE target_agent_id=? ORDER BY created_at,id")
+            .bind(target.to_string())
+            .try_map(codec::edge)
+            .fetch_all(&self.pool)
             .await
             .map_err(db)
     }
-
     async fn list_outgoing_edges(&self, agent: AgentId) -> AppResult<Vec<AgentEdge>> {
         sqlx::query("SELECT * FROM agent_edges WHERE source_agent_id = ? ORDER BY created_at, id")
             .bind(agent.to_string())
@@ -504,8 +579,8 @@ impl MeshRepository for SqliteRepository {
         validate_agent(value)?;
         sqlx::query(
             "INSERT INTO agents (id, workspace_id, name, provider_kind, auth_mode_json,
-            node_target_json, selected_model, system_prompt, canvas_x, canvas_y, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            node_target_json, selected_model, system_prompt, canvas_x, canvas_y, created_at, fan_in_policy)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(value.id.to_string())
         .bind(value.workspace_id.to_string())
@@ -517,7 +592,7 @@ impl MeshRepository for SqliteRepository {
         .bind(&value.system_prompt)
         .bind(value.canvas_x)
         .bind(value.canvas_y)
-        .bind(value.created_at)
+        .bind(value.created_at).bind(tag(value.fan_in_policy)?)
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -529,7 +604,7 @@ impl MeshRepository for SqliteRepository {
         changed(
             sqlx::query(
                 "UPDATE agents SET name = ?, provider_kind = ?, auth_mode_json = ?,
-             node_target_json = ?, selected_model = ?, system_prompt = ?, canvas_x = ?, canvas_y = ?
+             node_target_json = ?, selected_model = ?, system_prompt = ?, canvas_x = ?, canvas_y = ?, fan_in_policy = ?
              WHERE id = ? AND workspace_id = ?",
             )
             .bind(&value.name)
@@ -539,7 +614,7 @@ impl MeshRepository for SqliteRepository {
             .bind(value.selected_model.as_ref().map(|id| id.0.as_str()))
             .bind(&value.system_prompt)
             .bind(value.canvas_x)
-            .bind(value.canvas_y)
+            .bind(value.canvas_y).bind(tag(value.fan_in_policy)?)
             .bind(value.id.to_string())
             .bind(value.workspace_id.to_string())
             .execute(&self.pool)
@@ -959,8 +1034,9 @@ impl MeshRepository for SqliteRepository {
         drafts::save(&self.pool, chat, text, files).await
     }
 
-    async fn commit_message(
+    async fn commit_with_sources(
         &self,
+        extra: &[(MessageId, EdgeId)],
         value: &ChatMessage,
         records: &[crate::AttachmentRecord<'_>],
         composer: Option<ChatId>,
@@ -983,7 +1059,9 @@ impl MeshRepository for SqliteRepository {
         let result = sqlx::query(
             "INSERT INTO messages (id, chat_id, role, content, model_used,
                 source_message_id, source_edge_id, delivery_key, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(delivery_key) DO NOTHING",
+                SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                WHERE NOT EXISTS (SELECT 1 FROM fan_in_sources WHERE source_message_id=?6 AND source_edge_id=?7)
+                ON CONFLICT(delivery_key) DO NOTHING",
         )
         .bind(value.id.to_string())
         .bind(value.chat_id.to_string())
@@ -999,6 +1077,30 @@ impl MeshRepository for SqliteRepository {
         .map_err(db)?;
         let inserted = result.rows_affected() == 1;
         if inserted {
+            for (message, edge) in extra {
+                let result = sqlx::query(
+                    "INSERT INTO fan_in_sources(source_message_id,source_edge_id,destination_id)
+                    SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM messages WHERE delivery_key=?)
+                    ON CONFLICT DO NOTHING",
+                )
+                .bind(message.to_string())
+                .bind(edge.to_string())
+                .bind(value.id.to_string())
+                .bind(
+                    MessageOrigin::Forwarded {
+                        source_message_id: *message,
+                        source_edge_id: *edge,
+                    }
+                    .delivery_key(),
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+                if result.rows_affected() == 0 {
+                    tx.rollback().await.map_err(db)?;
+                    return Ok(false);
+                }
+            }
             if let Some((profile, usage)) = receipt {
                 api::insert_usage(&mut tx, Some(value.id), profile, usage).await?;
             }
