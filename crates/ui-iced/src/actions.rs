@@ -18,6 +18,7 @@ pub enum Dialog {
 }
 
 pub struct Form {
+    pub gate: gates::Editor,
     pub policy: FanInPolicy,
     pub dialog: Dialog,
     pub name: String,
@@ -33,6 +34,7 @@ pub struct Form {
 impl Form {
     pub fn new(dialog: Dialog, data: &Data) -> Self {
         let mut form = Self {
+            gate: Default::default(),
             policy: FanInPolicy::Immediate,
             dialog: dialog.clone(),
             name: String::new(),
@@ -54,6 +56,7 @@ impl Form {
             Dialog::Agent(Some(id)) => {
                 if let Some(a) = data.agent(id) {
                     form.name = a.name.to_owned();
+                    form.gate = gates::Editor::from_config(a.verification_gate.as_ref());
                     form.policy = a.fan_in_policy;
                     form.project = Some(a.workspace_id);
                     form.provider = a.provider_kind;
@@ -181,6 +184,7 @@ impl Form {
                         .cloned()
                         .ok_or_else(|| AppError::NotFound("agent".into()))?,
                     None => AgentConfig {
+                        verification_gate: None,
                         fan_in_policy: Default::default(),
                         id: agent_id,
                         workspace_id,
@@ -218,6 +222,7 @@ impl Form {
                 if self.channel == AuthChannel::ApiKey {
                     agent.selected_model = self.api_model.clone()
                 }
+                agent.verification_gate = self.gate.config()?;
                 agent.fan_in_policy = self.policy;
                 agent.name = name;
                 agent.provider_kind = self.provider;
@@ -252,6 +257,8 @@ pub enum Action {
     Forward(MessageId, EdgeId, Option<ChatId>),
     Approve(MessageId, EdgeId, Option<ChatId>),
     Reject(MessageId, EdgeId),
+    Replay(AgentId),
+    Check(VerificationId, bool),
     Flush(AgentId),
     Policy(AgentId, FanInPolicy),
     Edge(
@@ -488,6 +495,10 @@ impl Action {
                 e.approve_forwarding(m, id, target).await?;
             }
             Reject(m, id) => e.reject_forwarding(m, id).await?,
+            Replay(id) => {
+                e.rerun_from_agent(id, None).await?;
+            }
+            Check(id, allow) => e.decide_verification(id, allow).await?,
             Flush(id) => {
                 e.flush_fan_in_barrier(id).await?;
             }

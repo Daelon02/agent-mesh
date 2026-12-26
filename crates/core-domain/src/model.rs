@@ -35,6 +35,8 @@ pub struct ModelDescriptor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfig {
     #[serde(default)]
+    pub verification_gate: Option<crate::VerificationGateConfig>,
+    #[serde(default)]
     pub fan_in_policy: FanInPolicy,
     pub id: AgentId,
     pub workspace_id: WorkspaceId,

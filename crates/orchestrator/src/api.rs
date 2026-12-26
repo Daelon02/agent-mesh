@@ -201,3 +201,57 @@ impl MeshOrchestrator {
 fn changed() -> AppError {
     AppError::Validation("API profile changed. Try again.".into())
 }
+
+pub(crate) const LIMIT: &str =
+    "API budget limit reached. Adjust limits in Settings -> API Services.";
+const UTC_DAY_MS: i64 = 86_400_000;
+const NANOS_PER_CENT: u64 = 10_000_000;
+#[derive(Default, Debug, Clone, Copy)]
+pub struct ApiBudgetStatus {
+    pub spent_nanos: u64,
+    pub chat_spent_nanos: Option<u64>,
+    pub warn_nanos: Option<u64>,
+    pub warning: bool,
+    pub exceeded: bool,
+}
+impl MeshOrchestrator {
+    pub async fn api_budget_status(&self, chat_id: Option<ChatId>) -> AppResult<ApiBudgetStatus> {
+        let budget = self.load_settings().await?.api_budget;
+        let now = now_ms()?;
+        let spent_nanos = self
+            .repo
+            .api_spend_since(now - now.rem_euclid(UTC_DAY_MS))
+            .await?;
+        let chat_spent_nanos = match chat_id {
+            Some(id) => Some(self.repo.api_chat_spend(id).await?),
+            None => None,
+        };
+        let nanos = |c: u32| u64::from(c) * NANOS_PER_CENT;
+        let warn_nanos = budget.daily_warn_cents.map(nanos);
+        Ok(ApiBudgetStatus {
+            spent_nanos,
+            chat_spent_nanos,
+            warn_nanos,
+            warning: warn_nanos.is_some_and(|w| spent_nanos >= w),
+            exceeded: budget
+                .daily_limit_cents
+                .is_some_and(|v| spent_nanos >= nanos(v))
+                || chat_spent_nanos
+                    .zip(budget.chat_limit_cents)
+                    .is_some_and(|(s, l)| s >= nanos(l)),
+        })
+    }
+    pub(super) async fn check_budget(&self, chat: ChatId, notify: bool) -> AppResult<()> {
+        let status = self.api_budget_status(Some(chat)).await?;
+        if status.exceeded {
+            return Err(AppError::Validation(LIMIT.into()));
+        }
+        if let Some(warn_nanos) = status.warn_nanos.filter(|_| notify && status.warning) {
+            self.emit(OrchestratorEvent::ApiBudgetWarning {
+                spent_nanos: status.spent_nanos,
+                warn_nanos,
+            });
+        }
+        Ok(())
+    }
+}

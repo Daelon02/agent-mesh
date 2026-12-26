@@ -2,6 +2,8 @@
 //! run cancellation, pending approvals and the broadcast channel.
 
 mod api;
+mod verify;
+pub use api::ApiBudgetStatus;
 pub use api::ApiServiceStatus;
 mod catalog;
 mod context;
@@ -45,6 +47,7 @@ pub struct MeshOrchestrator {
     secrets: Arc<dyn storage::SecretStore>,
     api_versions: Arc<Mutex<HashMap<core_domain::ApiServiceId, u64>>>,
     events: broadcast::Sender<OrchestratorEvent>,
+    checks: Arc<Mutex<verify::PendingChecks>>,
     drafts: Arc<Mutex<HashMap<ChatId, DraftVersion>>>,
     summary_locks: Arc<Mutex<HashMap<ChatId, std::sync::Weak<Mutex<()>>>>>,
     state: Arc<Mutex<State>>,
@@ -96,6 +99,7 @@ impl MeshOrchestrator {
             mcp: Arc::new(McpManager::new(secrets, events.clone())),
             factory,
             events,
+            checks: Arc::default(),
             drafts: Arc::default(),
             summary_locks: Arc::default(),
             state: Arc::default(),

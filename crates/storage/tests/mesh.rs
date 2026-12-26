@@ -677,6 +677,8 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
     assert_eq!(prior.update_check, UpdateCheck::Manual);
     assert_eq!(prior.theme_preset, ThemePreset::Nord);
     let mut settings = AppSettings {
+        utility_model: None,
+        api_budget: Default::default(),
         compaction: CompactionSettings {
             auto_compact_threshold: None,
             keep_recent_turns: 4,
@@ -902,7 +904,12 @@ async fn api_receipts_are_atomic_persistent_and_independent_of_chat_lifetime() -
     assert_eq!(totals[&a].replies, 2);
     assert_eq!(totals[&a].usage.cost_nanos, 78200);
     assert_eq!(totals[&b].usage, receipt);
-    db.record_compaction_usage(a, receipt).await?;
+    assert_eq!(db.api_chat_spend(m.chat_id).await?, 117300);
+    db.record_compaction_usage(m.chat_id, NOW + 1, a, receipt)
+        .await?;
+    assert_eq!(db.api_chat_spend(m.chat_id).await?, 156400);
+    assert_eq!(db.api_spend_since(NOW + 1).await?, 39100);
+    assert_eq!(db.api_spend_since(NOW + 2).await?, 0);
     let updated = db.api_spending().await?;
     assert_eq!(updated[&a].replies, 2);
     assert_eq!(updated[&a].usage.cost_nanos, 78200 + receipt.cost_nanos);
@@ -1069,5 +1076,61 @@ fn older_agent_and_edge_json_keep_immediate_full_text_defaults() -> AppResult<()
         serde_json::from_value::<AgentEdge>(legacy_link).map_err(decode_error)?,
         link
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn execution_guardrails_v19_and_old_settings() -> AppResult<()> {
+    use storage::ApiServiceRepository;
+    let db = memory().await?;
+    let version: i64 = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE description='execution guardrails' AND success",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(|_| AppError::Storage("migration".into()))?;
+    assert_eq!(version, 19);
+    projects(&db).await?;
+    let mut a = db.get_agent(A).await?;
+    assert!(a.verification_gate.is_none());
+    a.verification_gate = Some(VerificationGateConfig {
+        max_retries: 2,
+        rule: VerificationRule::RequiredSections(vec!["Зміст".into()]),
+    });
+    db.update_agent(&a).await?;
+    assert_eq!(db.get_agent(A).await?, a);
+    if let Some(g) = a.verification_gate.as_mut() {
+        g.max_retries = 3;
+    }
+    assert!(db.update_agent(&a).await.is_err());
+    let mut settings: AppSettings = serde_json::from_str(r#"{"global_instructions":"compat"}"#)
+        .map_err(|_| AppError::Storage("old settings".into()))?;
+    assert_eq!(settings.api_budget, ApiBudgetSettings::default());
+    assert!(settings.utility_model.is_none());
+    let service = ApiServiceId(Uuid::now_v7());
+    settings.utility_model = Some(UtilityModelConfig {
+        service_id: service,
+        model: ModelId("small".into()),
+    });
+    settings.api_budget = ApiBudgetSettings {
+        daily_warn_cents: Some(9),
+        daily_limit_cents: Some(10),
+        chat_limit_cents: Some(3),
+    };
+    db.save_settings(&settings).await?;
+    assert!(db.load_settings().await? == settings);
+    settings.api_budget.daily_warn_cents = Some(11);
+    assert!(db.save_settings(&settings).await.is_err());
+    let receipt = ApiUsage {
+        cost_nanos: 123,
+        ..ApiUsage::unreported()
+    };
+    db.record_compaction_usage(chat(A).id, 10, service, receipt)
+        .await?;
+    db.record_compaction_usage(chat(B).id, 11, service, receipt)
+        .await?;
+    assert_eq!(db.api_spend_since(10).await?, 246);
+    assert_eq!(db.api_spend_since(11).await?, 123);
+    assert_eq!(db.api_chat_spend(chat(A).id).await?, 123);
     Ok(())
 }

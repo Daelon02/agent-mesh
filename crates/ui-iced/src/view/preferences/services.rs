@@ -4,6 +4,94 @@ use iced::widget::column;
 const VENDORS: [ApiVendor; 3] = [ApiVendor::OpenAi, ApiVendor::Gemini, ApiVendor::Anthropic];
 
 impl App {
+    fn guardrails(&self) -> Ui<'static> {
+        let lang = self.language();
+        let values = &self.settings.values;
+        let mut choices = vec![Choice(None, lang.tr("Use active chat model").into())];
+        for service in self.api.profiles.iter().filter(|s| s.configured) {
+            for m in service
+                .models
+                .iter()
+                .filter(|m| validate_embedding_model(&m.model_id.0).is_ok())
+            {
+                let model = UtilityModelConfig {
+                    service_id: service.config.id,
+                    model: m.model_id.clone(),
+                };
+                choices.push(Choice(
+                    Some(model),
+                    format!(
+                        "{} · {}",
+                        short(&service.config.name, 23),
+                        short(&m.model_id.0, 38)
+                    ),
+                ));
+            }
+        }
+        let mut head = row![
+            title(lang.tr("API budget guardrails"), 17),
+            horizontal_space()
+        ]
+        .spacing(6)
+        .align_y(Center);
+        if let Some(spent) = self.api.today {
+            let reached =
+                |limit: Option<u32>| limit.is_some_and(|v| spent >= u64::from(v) * 10_000_000);
+            if reached(values.api_budget.daily_limit_cents) {
+                head = head.push(badge(lang.tr("Limit reached"), RED))
+            } else if reached(values.api_budget.daily_warn_cents) {
+                head = head.push(badge(lang.tr("Warning"), AMBER))
+            }
+            head = head.push(note(format!(
+                "{} · {}",
+                lang.tr("Today (UTC)"),
+                usage::usd(spent)
+            )));
+        }
+        let inputs = row([
+            "Daily warning ($)",
+            "Daily hard limit ($)",
+            "Per-chat limit ($)",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| {
+            column![
+                note(lang.tr(label)),
+                text_input(lang.tr("Off"), &self.settings.budget[i])
+                    .style(field_style)
+                    .padding(9)
+                    .size(15)
+                    .on_input(move |s| Msg::Settings(Input::Budget(i, s)))
+            ]
+            .spacing(6)
+            .width(Fill)
+            .into()
+        }))
+        .spacing(12);
+        card(
+            column![
+                head,
+                inputs,
+                row![
+                    note(lang.tr("Leave blank to disable a limit.")),
+                    horizontal_space(),
+                    action(lang.tr("Save"), Msg::Settings(Input::SaveBudget))
+                ]
+                .align_y(Center),
+                iced::widget::rule::horizontal(8),
+                title(lang.tr("Utility model"), 17),
+                note(lang.tr("Earlier chat turns are sent to this model for compaction.")),
+                pick(
+                    choices,
+                    Some(values.utility_model.clone()),
+                    lang.tr("Unavailable · using active chat model"),
+                    |m| Msg::Settings(Input::Utility(m))
+                )
+            ]
+            .spacing(11),
+        )
+    }
     pub(super) fn api_preferences(&self) -> Ui<'_> {
         let lang = self.language();
         let s = &self.api;
@@ -130,6 +218,7 @@ impl App {
         form = form.push(controls);
         let mut body = column![
             note(lang.tr("API usage is billed separately from subscriptions.")),
+            self.guardrails(),
             card(profiles),
             card(form)
         ]

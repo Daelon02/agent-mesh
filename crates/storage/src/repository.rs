@@ -208,6 +208,7 @@ pub trait MeshRepository:
         source_edge_id: EdgeId,
     ) -> AppResult<bool>;
     async fn get_message(&self, id: MessageId) -> AppResult<ChatMessage>;
+    async fn replay_input(&self, chat: ChatId) -> AppResult<Option<core_domain::ChatDraft>>;
     async fn list_messages(&self, chat: ChatId) -> AppResult<Vec<ChatMessage>>;
     async fn message_links(&self, chat: ChatId) -> AppResult<Vec<MessageLink>>;
     /// Edits the payload only. Chat and delivery origin must match.

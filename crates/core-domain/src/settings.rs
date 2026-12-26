@@ -93,6 +93,10 @@ pub enum UpdateCheck {
 #[serde(default, deny_unknown_fields)]
 pub struct AppSettings {
     #[serde(default)]
+    pub utility_model: Option<crate::UtilityModelConfig>,
+    #[serde(default)]
+    pub api_budget: crate::ApiBudgetSettings,
+    #[serde(default)]
     pub compaction: crate::CompactionSettings,
     #[serde(default)]
     pub remote_control: RemoteControlSettings,
@@ -108,6 +112,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            utility_model: None,
+            api_budget: Default::default(),
             compaction: Default::default(),
             remote_control: RemoteControlSettings::default(),
             update_check: UpdateCheck::default(),
@@ -123,6 +129,19 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn validate(&self) -> AppResult<()> {
+        if let Some(model) = &self.utility_model {
+            crate::validate_embedding_model(&model.model.0)?;
+        }
+        if self
+            .api_budget
+            .daily_warn_cents
+            .zip(self.api_budget.daily_limit_cents)
+            .is_some_and(|(w, l)| w > l)
+        {
+            return Err(AppError::Validation(
+                "Daily warning exceeds hard limit".into(),
+            ));
+        }
         if !(1..=50).contains(&self.compaction.keep_recent_turns)
             || self.compaction.auto_compact_threshold == Some(0)
         {

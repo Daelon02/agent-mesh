@@ -142,6 +142,55 @@ impl App {
             }
         }
         if filter.includes(Filter::Approvals) {
+            for v in &d.graph.verification_approvals {
+                let approve = small(
+                    lang.tr("Approve Check"),
+                    ACCENT,
+                    RAISED,
+                    Msg::Run(Action::Check(v.id, true)),
+                );
+                let reject = small(
+                    lang.tr("Reject Check"),
+                    RED,
+                    RAISED,
+                    Msg::Run(Action::Check(v.id, false)),
+                );
+                let buttons: Ui<'static> = if compact {
+                    column![approve, reject].spacing(6).into()
+                } else {
+                    row![approve, reject].spacing(8).into()
+                };
+                let body = column![
+                    text(lang.tr("Verification gate")).size(13).color(AMBER),
+                    title(chat_title(lang, d, v.chat_id, compact), 15),
+                    text(
+                        std::iter::once(&v.program)
+                            .chain(&v.args)
+                            .map(|s| if s.contains(char::is_whitespace) || s.is_empty() {
+                                format!("{s:?}")
+                            } else {
+                                s.to_owned()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                    .font(iced::Font::MONOSPACE)
+                    .size(14)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                    text(v.working_dir.clone())
+                        .size(13)
+                        .color(MUTED)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    buttons
+                ]
+                .spacing(9);
+                cards = cards.push(
+                    container(body)
+                        .padding(padding)
+                        .width(Fill)
+                        .style(|_| panel(PANEL)),
+                );
+            }
             for call in &tools {
                 let decision = |yes| Msg::Plugin(plugins::Input::Decide(call.id, yes));
                 cards = cards.push(

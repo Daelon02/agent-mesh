@@ -10,9 +10,22 @@ use uuid::Uuid;
 
 #[async_trait]
 pub trait ApiServiceRepository: Send + Sync {
+    async fn api_spend_since(&self, since_ms: i64) -> AppResult<u64>;
+    async fn api_chat_spend(&self, chat_id: ChatId) -> AppResult<u64>;
+    async fn record_gate_usage(
+        &self,
+        chat: ChatId,
+        at: i64,
+        service: ApiServiceId,
+        usage: ApiUsage,
+        reply: MessageId,
+        attempt: u8,
+    ) -> AppResult<()>;
     async fn chat_usage(&self, chat: ChatId) -> AppResult<HashMap<MessageId, ApiUsage>>;
     async fn record_compaction_usage(
         &self,
+        chat: ChatId,
+        at: i64,
         service: ApiServiceId,
         usage: ApiUsage,
     ) -> AppResult<()>;
@@ -42,29 +55,60 @@ fn decode((id, json): (String, String)) -> AppResult<ApiServiceConfig> {
 
 #[async_trait]
 impl ApiServiceRepository for SqliteRepository {
+    async fn api_spend_since(&self, since_ms: i64) -> AppResult<u64> {
+        sqlx::query_scalar("SELECT COALESCE(SUM(cost_nanos),0) FROM api_usage WHERE created_at>=?")
+            .bind(since_ms)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)
+    }
+    async fn api_chat_spend(&self, chat_id: ChatId) -> AppResult<u64> {
+        sqlx::query_scalar("SELECT COALESCE(SUM(cost_nanos),0) FROM api_usage WHERE chat_id=?")
+            .bind(chat_id.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)
+    }
+    async fn record_gate_usage(
+        &self,
+        chat: ChatId,
+        at: i64,
+        service: ApiServiceId,
+        usage: ApiUsage,
+        reply: MessageId,
+        attempt: u8,
+    ) -> AppResult<()> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let receipt = if attempt == 0 {
+            Receipt::Reply(reply)
+        } else {
+            Receipt::Retry(reply)
+        };
+        insert_usage(&mut conn, receipt, service, usage, chat, at).await
+    }
     async fn chat_usage(&self, chat: ChatId) -> AppResult<HashMap<MessageId, ApiUsage>> {
-        sqlx::query(
-            "SELECT u.* FROM messages m JOIN api_usage u ON u.message_id=m.id WHERE m.chat_id=?",
-        )
-        .bind(chat.to_string())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?
-        .iter()
-        .map(|row| Ok((MessageId(id(row, "message_id")?), usage(row)?)))
-        .collect()
+        let rows=sqlx::query("SELECT u.*, m.id AS reply_id FROM api_usage u JOIN messages m ON m.id=COALESCE(u.retry_for,u.message_id) WHERE u.chat_id=? AND m.chat_id=u.chat_id").bind(chat.to_string()).fetch_all(&self.pool).await.map_err(db)?;
+        let mut map = HashMap::<_, ApiUsage>::new();
+        for row in rows {
+            map.entry(MessageId(id(&row, "reply_id")?))
+                .or_default()
+                .add_round(usage(&row)?);
+        }
+        Ok(map)
     }
     async fn record_compaction_usage(
         &self,
+        chat: ChatId,
+        at: i64,
         service: ApiServiceId,
         usage: ApiUsage,
     ) -> AppResult<()> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        insert_usage(&mut conn, None, service, usage).await
+        insert_usage(&mut conn, Receipt::Summary, service, usage, chat, at).await
     }
     async fn api_spending(&self) -> AppResult<HashMap<ApiServiceId, ApiSpending>> {
         sqlx::query(
-            "SELECT service_id, SUM(purpose='reply') replies, SUM(input_tokens) input_tokens,
+            "SELECT service_id, SUM(purpose='reply' AND retry_for IS NULL) replies, SUM(input_tokens) input_tokens,
             SUM(output_tokens) output_tokens, SUM(cached_tokens) cached_tokens,
             SUM(cost_nanos) cost_nanos, SUM(requests) requests, SUM(reported) reported,
             SUM(priced) priced FROM api_usage GROUP BY service_id",
@@ -168,18 +212,30 @@ fn usage(row: &SqliteRow) -> AppResult<ApiUsage> {
         priced: row.try_get("priced").map_err(db)?,
     })
 }
+pub(super) enum Receipt {
+    Reply(MessageId),
+    Retry(MessageId),
+    Summary,
+}
 pub(super) async fn insert_usage(
     conn: &mut sqlx::SqliteConnection,
-    message: Option<MessageId>,
+    receipt: Receipt,
     service: ApiServiceId,
     u: ApiUsage,
+    chat: ChatId,
+    at: i64,
 ) -> AppResult<()> {
+    let (message, purpose, retry) = match receipt {
+        Receipt::Reply(id) => (id.0, "reply", None),
+        Receipt::Retry(id) => (Uuid::now_v7(), "reply", Some(id.to_string())),
+        Receipt::Summary => (Uuid::now_v7(), "summary", None),
+    };
     let number = |n| i64::try_from(n).map_err(|_| AppError::Storage("Invalid API usage".into()));
     sqlx::query(
         "INSERT INTO api_usage(message_id,service_id,input_tokens,output_tokens,
-                 cached_tokens,cost_nanos,requests,reported,priced,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 cached_tokens,cost_nanos,requests,reported,priced,purpose,chat_id,created_at,retry_for) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
-    .bind(message.map_or_else(Uuid::now_v7,|id|id.0).to_string())
+    .bind(message.to_string())
     .bind(service.to_string())
     .bind(number(u.input_tokens)?)
     .bind(number(u.output_tokens)?)
@@ -188,7 +244,7 @@ pub(super) async fn insert_usage(
     .bind(number(u.requests)?)
     .bind(number(u.reported)?)
     .bind(number(u.priced)?)
-    .bind(if message.is_some() {"reply"} else {"summary"})
+    .bind(purpose).bind(chat.to_string()).bind(at).bind(retry)
     .execute(conn)
     .await
     .map_err(db)?;

@@ -67,6 +67,9 @@ fn validate_node(node: &RemoteNodeConfig) -> AppResult<()> {
 }
 
 fn validate_agent(value: &AgentConfig) -> AppResult<()> {
+    if let Some(gate) = &value.verification_gate {
+        gate.validate()?;
+    }
     if let AuthMode::ApiKey { secret_key_name } = &value.auth_mode {
         if core_domain::looks_secret(secret_key_name)
             || secret_key_name.starts_with("sk-")
@@ -579,8 +582,8 @@ impl MeshRepository for SqliteRepository {
         validate_agent(value)?;
         sqlx::query(
             "INSERT INTO agents (id, workspace_id, name, provider_kind, auth_mode_json,
-            node_target_json, selected_model, system_prompt, canvas_x, canvas_y, created_at, fan_in_policy)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            node_target_json, selected_model, system_prompt, canvas_x, canvas_y, created_at, fan_in_policy, verification_gate)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(value.id.to_string())
         .bind(value.workspace_id.to_string())
@@ -592,7 +595,7 @@ impl MeshRepository for SqliteRepository {
         .bind(&value.system_prompt)
         .bind(value.canvas_x)
         .bind(value.canvas_y)
-        .bind(value.created_at).bind(tag(value.fan_in_policy)?)
+        .bind(value.created_at).bind(tag(value.fan_in_policy)?).bind(value.verification_gate.as_ref().map(encode).transpose()?)
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -604,7 +607,7 @@ impl MeshRepository for SqliteRepository {
         changed(
             sqlx::query(
                 "UPDATE agents SET name = ?, provider_kind = ?, auth_mode_json = ?,
-             node_target_json = ?, selected_model = ?, system_prompt = ?, canvas_x = ?, canvas_y = ?, fan_in_policy = ?
+             node_target_json = ?, selected_model = ?, system_prompt = ?, canvas_x = ?, canvas_y = ?, fan_in_policy = ?, verification_gate = ?
              WHERE id = ? AND workspace_id = ?",
             )
             .bind(&value.name)
@@ -614,7 +617,7 @@ impl MeshRepository for SqliteRepository {
             .bind(value.selected_model.as_ref().map(|id| id.0.as_str()))
             .bind(&value.system_prompt)
             .bind(value.canvas_x)
-            .bind(value.canvas_y).bind(tag(value.fan_in_policy)?)
+            .bind(value.canvas_y).bind(tag(value.fan_in_policy)?).bind(value.verification_gate.as_ref().map(encode).transpose()?)
             .bind(value.id.to_string())
             .bind(value.workspace_id.to_string())
             .execute(&self.pool)
@@ -1102,7 +1105,15 @@ impl MeshRepository for SqliteRepository {
                 }
             }
             if let Some((profile, usage)) = receipt {
-                api::insert_usage(&mut tx, Some(value.id), profile, usage).await?;
+                api::insert_usage(
+                    &mut tx,
+                    api::Receipt::Reply(value.id),
+                    profile,
+                    usage,
+                    value.chat_id,
+                    value.created_at,
+                )
+                .await?;
             }
             if let Some(chat) = composer {
                 sqlx::query("DELETE FROM chat_drafts WHERE chat_id = ?")
@@ -1445,6 +1456,9 @@ impl MeshRepository for SqliteRepository {
             .map_err(db)
     }
 
+    async fn replay_input(&self, chat: ChatId) -> AppResult<Option<core_domain::ChatDraft>> {
+        drafts::replay(&self.pool, chat).await
+    }
     async fn list_messages(&self, chat: ChatId) -> AppResult<Vec<ChatMessage>> {
         sqlx::query("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, id")
             .bind(chat.to_string())

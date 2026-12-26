@@ -19,6 +19,9 @@ fn validate_position(x: f32, y: f32) -> AppResult<()> {
 }
 
 fn validate_agent(agent: &AgentConfig) -> AppResult<()> {
+    if let Some(gate) = &agent.verification_gate {
+        gate.validate()?;
+    }
     validate_text(&agent.name)?;
     validate_position(agent.canvas_x, agent.canvas_y)?;
     if let Some(model) = &agent.selected_model {
@@ -770,7 +773,17 @@ impl MeshOrchestrator {
                     .map(|b| b.status(node.agent.id))
             })
             .collect();
+        let visible: HashSet<_> = nodes.iter().map(|n| n.agent.id).collect();
+        let verification_approvals = self
+            .checks
+            .lock()
+            .await
+            .values()
+            .filter(|(v, _)| visible.contains(&v.agent_id))
+            .map(|(v, _)| v.clone())
+            .collect();
         Ok(GraphSnapshot {
+            verification_approvals,
             fan_in_waiting,
             knowledge_bases,
             kb_agent_links,

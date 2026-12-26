@@ -693,6 +693,34 @@ impl Feed {
                     .progress(stage);
                 return false;
             }
+            Some(Event::VerificationApprovalRequested { request }) => {
+                if !graph
+                    .verification_approvals
+                    .iter()
+                    .any(|v| v.id == request.id)
+                {
+                    graph.verification_approvals.push(request);
+                }
+            }
+            Some(Event::VerificationApprovalClosed { id }) => {
+                graph.verification_approvals.retain(|v| v.id != id)
+            }
+            Some(Event::VerificationFinished {
+                run_id,
+                passed: false,
+                ..
+            }) => {
+                if let Some(draft) = self.drafts.get_mut(&run_id) {
+                    draft.received.clear();
+                    draft.cursor = Reveal::default();
+                }
+                return false;
+            }
+            Some(
+                Event::VerificationFinished { .. }
+                | Event::ApiSpendChanged
+                | Event::ApiBudgetWarning { .. },
+            ) => return false,
             Some(Event::ToolFinished { call, success }) => {
                 self.drafts
                     .entry(call.run)

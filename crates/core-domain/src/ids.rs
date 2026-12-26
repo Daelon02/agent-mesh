@@ -30,6 +30,7 @@ uuid_id!(RunId);
 uuid_id!(McpServerId);
 uuid_id!(SkillId);
 uuid_id!(MarketplaceId);
+uuid_id!(VerificationId);
 uuid_id!(ToolCallId);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

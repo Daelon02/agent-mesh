@@ -9,6 +9,7 @@ mod composer;
 mod context;
 mod data;
 mod drafts;
+mod gates;
 mod graph;
 mod icons;
 mod import;
@@ -156,6 +157,7 @@ enum Msg {
     Target(AgentId),
     Mode(EdgeMode),
     Format(HandoffFormat),
+    Gate(gates::Input),
     Policy(FanInPolicy),
     Memory(memory::Input),
     Hops(String),
@@ -310,6 +312,17 @@ impl App {
         };
         let events = iced::advanced::subscription::from_recipe(MeshEvents(engine.clone()));
         let events = Subscription::batch([events, close, self.autosave.subscription()]);
+        // Refresh across the UTC day boundary even if no runs finish.
+        let events = if self.tab == Tab::Settings && self.settings.section == settings::Section::Api
+        {
+            Subscription::batch([
+                events,
+                iced::time::every(std::time::Duration::from_secs(60))
+                    .map(|_| Msg::Api(api::Input::RefreshSpending)),
+            ])
+        } else {
+            events
+        };
         let events = if self.remote_visible() && self.remote.running().is_some() {
             Subscription::batch([
                 events,
@@ -678,11 +691,16 @@ impl App {
                         self.refresh_limits(Some(*agent_id)),
                         self.refresh_spending(),
                     ]),
-                    Some(Event::ChatCompacted { .. }) => self.refresh_spending(),
+                    Some(Event::ChatCompacted { .. } | Event::ApiSpendChanged) => {
+                        self.refresh_spending()
+                    }
                     None => Task::batch([self.refresh_limits(None), self.refresh_spending()]),
                     _ => Task::none(),
                 };
                 match &event {
+                    Some(Event::ApiBudgetWarning { .. }) => {
+                        self.notice = Some(("Daily API warning threshold reached".into(), false))
+                    }
                     Some(Event::RoutingFailed { .. }) => {
                         self.notice = Some((
                             "Delivery failed. Check the connection and destination.".into(),
@@ -1137,6 +1155,7 @@ impl App {
                             };
                         }
                         Msg::Endpoint(s) => f.endpoint = s,
+                        Msg::Gate(input) => f.gate.update(input),
                         Msg::Policy(policy) => f.policy = policy,
                         Msg::System(a) => f.system.perform(a),
                         _ => {}

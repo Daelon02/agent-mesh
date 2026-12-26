@@ -98,21 +98,7 @@ pub(super) async fn load(pool: &SqlitePool, chat: ChatId) -> AppResult<ChatDraft
         tx.commit().await.map_err(db)?;
         return Ok(ChatDraft::default());
     };
-    let mut draft = ChatDraft {
-        text,
-        files: Vec::new(),
-    };
-    let rows = sqlx::query_as::<
-        _,
-        (
-            String,
-            u32,
-            Option<Vec<u8>>,
-            Option<String>,
-            Option<Vec<u8>>,
-            Option<Vec<u8>>,
-        ),
-    >(
+    let rows = sqlx::query_as::<_, FileRow>(
         "SELECT name, size, thumbnail, extracted_text, image_bytes, original_bytes
          FROM draft_attachments WHERE chat_id = ? ORDER BY ordinal",
     )
@@ -121,6 +107,43 @@ pub(super) async fn load(pool: &SqlitePool, chat: ChatId) -> AppResult<ChatDraft
     .await
     .map_err(db)?;
     tx.commit().await.map_err(db)?;
+    restore(text, rows)
+}
+
+// Fetch only one turn, even in a very long chat. The prompt and its files
+// come from a single snapshot and never replace an unsent composer draft.
+pub(super) async fn replay(pool: &SqlitePool, chat: ChatId) -> AppResult<Option<ChatDraft>> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    let input:Option<(String,String)>=sqlx::query_as("SELECT id,content FROM messages WHERE chat_id=? AND role='User' ORDER BY created_at DESC,id DESC LIMIT 1").bind(chat.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
+    let Some((id, text)) = input else {
+        return Ok(None);
+    };
+    let rows = sqlx::query_as::<_, FileRow>(
+        "SELECT a.name,a.size,a.thumbnail,f.extracted_text,i.image_bytes,f.original_bytes
+  FROM message_attachments a LEFT JOIN attachment_files f USING(message_id,ordinal)
+  LEFT JOIN attachment_images i USING(message_id,ordinal)
+  WHERE a.message_id=? ORDER BY a.ordinal",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    restore(text, rows).map(Some)
+}
+type FileRow = (
+    String,
+    u32,
+    Option<Vec<u8>>,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
+fn restore(text: String, rows: Vec<FileRow>) -> AppResult<ChatDraft> {
+    let mut draft = ChatDraft {
+        text,
+        files: Vec::with_capacity(rows.len()),
+    };
     for (name, size, thumbnail, text, image, original) in rows {
         let body = match (text, image, original) {
             (Some(text), None, None) => AttachmentBody::Text(text.into()),
@@ -136,7 +159,11 @@ pub(super) async fn load(pool: &SqlitePool, chat: ChatId) -> AppResult<ChatDraft
                 AttachmentBody::Jpeg(bytes.into())
             }
             (None, Some(bytes), None) => AttachmentBody::Png(bytes.into()),
-            _ => return Err(AppError::Storage("Invalid draft attachment".into())),
+            _ => {
+                return Err(AppError::Storage(
+                    "Missing or invalid saved attachment".into(),
+                ))
+            }
         };
         draft.files.push(Attachment {
             preview: AttachmentPreview {

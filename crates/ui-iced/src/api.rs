@@ -5,8 +5,12 @@ use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub enum Input {
+    RefreshSpending,
     Load,
-    Spending(Uuid, Result<HashMap<ApiServiceId, ApiSpending>, String>),
+    Spending(
+        Uuid,
+        Result<(HashMap<ApiServiceId, ApiSpending>, u64), String>,
+    ),
     Open,
     Edit(Option<ApiServiceId>),
     Name(String),
@@ -36,6 +40,7 @@ pub struct State {
     pub base: String,
     pub key: Zeroizing<String>,
     stats_request: Option<Uuid>,
+    pub today: Option<u64>,
     pub busy: bool,
 }
 impl State {
@@ -66,6 +71,7 @@ impl State {
         *self = Self {
             profiles,
             stats_request: self.stats_request,
+            today: self.today,
             ..Self::default()
         };
         if let Some(s) = self.profiles.iter().find(|s| Some(s.config.id) == id) {
@@ -114,7 +120,16 @@ impl App {
         let request = Uuid::now_v7();
         self.api.stats_request = Some(request);
         Task::perform(
-            async move { engine.api_spending().await.map_err(error) },
+            async move {
+                Ok((
+                    engine.api_spending().await.map_err(error)?,
+                    engine
+                        .api_budget_status(None)
+                        .await
+                        .map_err(error)?
+                        .spent_nanos,
+                ))
+            },
             move |r| Msg::Api(Input::Spending(request, r)),
         )
     }
@@ -122,6 +137,7 @@ impl App {
         use Input::*;
         let state = &mut self.api;
         match input {
+            RefreshSpending => return self.refresh_spending(),
             Open => {
                 self.form = None;
                 self.settings.section = settings::Section::Api;
@@ -161,7 +177,8 @@ impl App {
                 if state.stats_request == Some(id) {
                     state.stats_request = None;
                     match reply {
-                        Ok(stats) => {
+                        Ok((stats, today)) => {
+                            state.today = Some(today);
                             for p in &mut state.profiles {
                                 p.spending = stats.get(&p.config.id).copied().unwrap_or_default()
                             }
@@ -194,8 +211,9 @@ impl App {
                         state.profiles = list;
                         if modified {
                             state.edit(id);
-                            return self.reload();
+                            return Task::batch([self.reload(), self.refresh_spending()]);
                         }
+                        return self.refresh_spending();
                     }
                     Err(e) => self.notice = Some((e, true)),
                 }

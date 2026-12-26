@@ -8,16 +8,19 @@ fn price(lang: UiLanguage, u: ApiUsage) -> String {
     if u.priced == 0 {
         return localized!(lang, "Cost unavailable", "Вартість невідома");
     }
-    let dollars = u.cost_nanos / 1_000_000_000;
-    let nanos = u.cost_nanos % 1_000_000_000;
-    let digits = format!("{nanos:09}");
-    let decimals = digits.trim_end_matches('0').len().max(2);
-    let amount = format!("≈ ${dollars}.{}", &digits[..decimals]);
+    let amount = usd(u.cost_nanos);
     if u.priced == u.requests {
         amount
     } else {
         localized!(lang, "{amount} (partial)", "{amount} (частково)")
     }
+}
+pub(super) fn usd(cost: u64) -> String {
+    let dollars = cost / 1_000_000_000;
+    let nanos = cost % 1_000_000_000;
+    let digits = format!("{nanos:09}");
+    let decimals = digits.trim_end_matches('0').len().max(2);
+    format!("≈ ${dollars}.{}", &digits[..decimals])
 }
 fn tokens(lang: UiLanguage, u: ApiUsage) -> String {
     if u.reported == 0 && u.requests > 0 {

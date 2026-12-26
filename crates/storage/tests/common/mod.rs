@@ -23,6 +23,7 @@ pub fn workspace(id: WorkspaceId) -> Workspace {
 
 pub fn agent(id: AgentId, workspace_id: WorkspaceId, provider_kind: ProviderKind) -> AgentConfig {
     AgentConfig {
+        verification_gate: None,
         fan_in_policy: Default::default(),
         id,
         workspace_id,

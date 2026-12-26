@@ -212,48 +212,122 @@ impl MeshOrchestrator {
             .filter(|line| !contains_credentials(line))
             .collect::<Vec<_>>()
             .join("\n");
-        let mut req = ChatRequest::new(if clean.len() > 128 * 1024 {
+        let source = if clean.len() > 128 * 1024 {
             extract(&clean)
         } else {
-            clean.clone()
-        });
-        req.system_prompt = Some(BRIEF.into());
-        req.model = agent.selected_model.clone();
-        let child = cancel.child_token();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        req.events = Some(tx);
-        // Isolate the summary call: no chat binding, MCP tools or reply deltas.
-        let ask = async {
-            let provider = self.provider(agent).await?;
-            let mut reply = provider.stream_reply(req, child.clone());
-            loop {
-                tokio::select! {result=&mut reply=>break result,Some(_)=rx.recv()=>{}}
-            }
+            clean
         };
-        let result = tokio::select! {biased;_=cancel.cancelled()=>return Err(AppError::Cancelled),v=tokio::time::timeout(Duration::from_secs(60),ask)=>v};
-        child.cancel();
-        let text = match result {
-            Ok(Ok(out)) => {
-                if let AuthMode::ApiKey { secret_key_name } = &agent.auth_mode {
-                    self.repo
-                        .record_compaction_usage(
-                            ApiServiceId::from_key(secret_key_name)?,
-                            out.api_usage.unwrap_or_else(ApiUsage::unreported),
-                        )
-                        .await?;
+        let utility = self.load_settings().await?.utility_model;
+        let mut summary = None;
+        if let Some(cfg) = utility {
+            match self
+                .ask_summary(agent, chat_id, &source, Some(&cfg), cancel)
+                .await
+            {
+                Ok(out)
+                    if !out.trim().is_empty()
+                        && out.len() <= 64 * 1024
+                        && !out.contains('\0')
+                        && !contains_credentials(&out) =>
+                {
+                    summary = Some(out)
                 }
-                out.full_text
+                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                Err(AppError::Validation(s)) if s == crate::api::LIMIT => {
+                    return Err(AppError::Validation(s))
+                }
+                Err(e @ AppError::Storage(_)) => return Err(e),
+                _ => tracing::warn!("Utility model unavailable; using chat provider"),
             }
-            Ok(Err(AppError::Cancelled)) => return Err(AppError::Cancelled),
-            _ => {
-                tracing::warn!("Summary provider unavailable; using local excerpts");
-                extract(&clean)
+        }
+        let text = if let Some(summary) = summary {
+            summary
+        } else {
+            match self
+                .ask_summary(agent, chat_id, &source, None, cancel)
+                .await
+            {
+                Ok(text) => text,
+                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                Err(AppError::Validation(s)) if s == crate::api::LIMIT => {
+                    return Err(AppError::Validation(s))
+                }
+                Err(e @ AppError::Storage(_)) => return Err(e),
+                Err(_) => {
+                    tracing::warn!("Summary provider unavailable; using local excerpts");
+                    extract(&source)
+                }
             }
         };
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
         self.persist_summary(chat_id, last.id, text).await
+    }
+    async fn ask_summary(
+        &self,
+        agent: &AgentConfig,
+        chat: ChatId,
+        source: &str,
+        utility: Option<&UtilityModelConfig>,
+        cancel: &CancellationToken,
+    ) -> AppResult<String> {
+        let service = match (utility, &agent.auth_mode) {
+            (Some(config), _) => Some(config.service_id),
+            (_, AuthMode::ApiKey { secret_key_name }) => {
+                Some(ApiServiceId::from_key(secret_key_name)?)
+            }
+            _ => None,
+        };
+        let mut req = ChatRequest::new(source.to_owned());
+        req.system_prompt = Some(BRIEF.into());
+        req.model = utility
+            .map(|cfg| cfg.model.clone())
+            .or_else(|| agent.selected_model.clone());
+        let child = cancel.child_token();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        req.events = Some(tx);
+        let ask = async {
+            if service.is_some() {
+                self.check_budget(chat, true).await?;
+            }
+            let provider = if let Some(cfg) = utility {
+                let secrets = self.secrets.clone();
+                let key = cfg.service_id.secret_key();
+                let configured = tokio::task::spawn_blocking(move || {
+                    secrets
+                        .get_secret(&key)
+                        .is_ok_and(|value| !zeroize::Zeroizing::new(value).is_empty())
+                })
+                .await
+                .unwrap_or(false);
+                if !configured {
+                    return Err(AppError::Auth("Utility model unavailable".into()));
+                }
+                self.api_provider(cfg.service_id, None).await?.0
+            } else {
+                self.provider(agent).await?
+            };
+            let mut reply = provider.stream_reply(req, child.clone());
+            loop {
+                tokio::select! {result=&mut reply=>break result,Some(_)=rx.recv()=>{}}
+            }
+        };
+        let result = tokio::select! {biased;_=cancel.cancelled()=>Err(AppError::Cancelled),v=tokio::time::timeout(Duration::from_secs(60),ask)=>v.unwrap_or_else(|_|Err(AppError::Provider("Summary timed out".into())))};
+        child.cancel();
+        let out = result?;
+        if let Some(id) = service {
+            self.repo
+                .record_compaction_usage(
+                    chat,
+                    now_ms()?,
+                    id,
+                    out.api_usage.unwrap_or_else(ApiUsage::unreported),
+                )
+                .await?;
+            self.emit(Event::ApiSpendChanged);
+        }
+        Ok(out.full_text)
     }
     async fn persist_summary(
         &self,

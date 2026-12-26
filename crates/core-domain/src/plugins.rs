@@ -195,71 +195,7 @@ impl McpServerConfig {
                 args,
                 env_secret_keys,
             } => {
-                let exe = command
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let name = exe.strip_suffix(".exe").unwrap_or(&exe);
-                let path = std::path::Path::new(command);
-                if name.is_empty()
-                    || exe.ends_with(['.', ' '])
-                    || looks_secret(command)
-                    || command.len() > 1024
-                    || command.starts_with(['-', '\\'])
-                    || command.contains("..")
-                    || command.contains(char::is_control)
-                    || !command
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || "._-/\\: ".contains(c))
-                    || (!path.is_absolute() && command.contains([' ', ':', '/', '\\']))
-                    || matches!(
-                        name,
-                        "sh" | "cmd"
-                            | "bash"
-                            | "zsh"
-                            | "dash"
-                            | "fish"
-                            | "pwsh"
-                            | "powershell"
-                            | "powershell_ise"
-                            | "cscript"
-                            | "wscript"
-                            | "env"
-                            | "mshta"
-                            | "rundll32"
-                            | "regsvr32"
-                            | "sudo"
-                            | "start"
-                            | "explorer"
-                            | "curl"
-                            | "wget"
-                    )
-                    || [".bat", ".cmd", ".ps1", ".vbs", ".sh"]
-                        .iter()
-                        .any(|ext| exe.ends_with(ext))
-                    || args.len() > 64
-                    || args.iter().any(|a| {
-                        a.len() > 2048
-                            || a.contains(char::is_control)
-                            || a.contains([';', '|', '&', '<', '>', '$', '\u{60}'])
-                            || looks_secret(a)
-                            || a.contains("://")
-                            || a.contains(['%', '{', '}'])
-                            || matches!(
-                                a.to_ascii_lowercase().as_str(),
-                                "--auth"
-                                    | "--key"
-                                    | "--headers"
-                                    | "--header"
-                                    | "--credentials"
-                                    | "--access-token"
-                                    | "--access_token"
-                                    | "-h:"
-                            )
-                            || matches!(a.as_str(), "-c" | "-e" | "--eval" | "-Command" | "/c")
-                            || a.starts_with("--eval=")
-                    })
+                if !valid_stdio(command, args)
                     || env_secret_keys
                         .iter()
                         .any(|(k, v)| !valid_env(k) || *v != self.secret_key(k))
@@ -297,4 +233,72 @@ impl MarketplaceSource {
             Err(invalid())
         }
     }
+}
+
+pub(crate) fn valid_stdio(command: &str, args: &[String]) -> bool {
+    let exe = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = exe.strip_suffix(".exe").unwrap_or(&exe);
+    let path = std::path::Path::new(command);
+    !(name.is_empty()
+        || exe.ends_with(['.', ' '])
+        || looks_secret(command)
+        || command.len() > 1024
+        || command.starts_with(['-', '\\'])
+        || command.contains("..")
+        || command.contains(char::is_control)
+        || !command
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-/\\: ".contains(c))
+        || (!path.is_absolute() && command.contains([' ', ':', '/', '\\']))
+        || matches!(
+            name,
+            "sh" | "cmd"
+                | "bash"
+                | "zsh"
+                | "dash"
+                | "fish"
+                | "pwsh"
+                | "powershell"
+                | "powershell_ise"
+                | "cscript"
+                | "wscript"
+                | "env"
+                | "mshta"
+                | "rundll32"
+                | "regsvr32"
+                | "sudo"
+                | "start"
+                | "explorer"
+                | "curl"
+                | "wget"
+        )
+        || [".bat", ".cmd", ".ps1", ".vbs", ".sh"]
+            .iter()
+            .any(|ext| exe.ends_with(ext))
+        || args.len() > 64
+        || args.iter().any(|a| {
+            a.len() > 2048
+                || a.contains(char::is_control)
+                || a.contains([';', '|', '&', '<', '>', '$', '\u{60}'])
+                || looks_secret(a)
+                || a.contains("://")
+                || a.contains(['%', '{', '}'])
+                || matches!(
+                    a.to_ascii_lowercase().as_str(),
+                    "--auth"
+                        | "--key"
+                        | "--headers"
+                        | "--header"
+                        | "--credentials"
+                        | "--access-token"
+                        | "--access_token"
+                        | "-h:"
+                )
+                || matches!(a.as_str(), "-c" | "-e" | "--eval" | "-Command" | "/c")
+                || a.starts_with("--eval=")
+        }))
 }

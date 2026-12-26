@@ -136,7 +136,15 @@ impl AgentProvider for Mock {
                 "Goal: test. Decisions: keep files.".into()
             }
         } else {
-            format!("{:?}({})", self.kind, request.prompt)
+            if request.prompt.starts_with("Verification failed.") {
+                if request.prompt.contains("JSON object") {
+                    format!("```json\n{}\n```", serde_json::json!({"ok":true}))
+                } else {
+                    "## Findings\nDone".into()
+                }
+            } else {
+                format!("{:?}({})", self.kind, request.prompt)
+            }
         };
         let behavior = match request.prompt.as_str() {
             "pause" => "pause",
@@ -190,6 +198,7 @@ impl AgentProvider for Mock {
 
 pub fn agent(id: AgentId, workspace_id: WorkspaceId, provider_kind: ProviderKind) -> AgentConfig {
     AgentConfig {
+        verification_gate: None,
         fan_in_policy: Default::default(),
         id,
         workspace_id,

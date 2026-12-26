@@ -23,6 +23,9 @@ pub enum Input {
     UpdateCheck(UpdateCheck),
     Shortcut(SendShortcut),
     Compaction(CompactionSettings),
+    Utility(Option<UtilityModelConfig>),
+    Budget(usize, String),
+    SaveBudget,
     Theme(ThemePreset),
     Scale(FontScale),
     Mode(EdgeMode),
@@ -40,6 +43,7 @@ pub enum Input {
 #[derive(Default)]
 pub struct State {
     pub section: Section,
+    pub budget: [String; 3],
     pub values: AppSettings,
     pub instructions: text_editor::Content,
     pub hops: String,
@@ -61,6 +65,7 @@ impl State {
             _ => 3,
         };
         Self {
+            budget: format_budget(&values.api_budget),
             instructions,
             hops: hops.to_string(),
             persisted: values.clone(),
@@ -119,6 +124,34 @@ impl App {
                     iced::widget::scrollable::RelativeOffset::START,
                 );
             }
+            Input::Utility(model) => self.settings.values.utility_model = model,
+            Input::Budget(i, value) => {
+                if let Some(field) = self.settings.budget.get_mut(i) {
+                    *field = value;
+                }
+                return Task::none();
+            }
+            Input::SaveBudget => {
+                let mut values = self.settings.values.clone();
+                let parse = || -> AppResult<ApiBudgetSettings> {
+                    let [warn, day, chat] = &self.settings.budget;
+                    Ok(ApiBudgetSettings {
+                        daily_warn_cents: cents(warn)?,
+                        daily_limit_cents: cents(day)?,
+                        chat_limit_cents: cents(chat)?,
+                    })
+                };
+                if let Err(e) = parse().and_then(|b| {
+                    values.api_budget = b;
+                    values.validate()
+                }) {
+                    self.notice = Some((error(e), true));
+                    return Task::none();
+                }
+                self.settings.budget = format_budget(&values.api_budget);
+                self.settings.values = values;
+                self.notice = None;
+            }
             Input::Compaction(settings) => self.settings.values.compaction = settings,
             Input::UpdateCheck(check) => self.settings.values.update_check = check,
             Input::Language(value) => self.settings.values.ui_language = value,
@@ -174,6 +207,7 @@ impl App {
                             self.remote.qr = None;
                         }
                         self.settings.values = self.settings.persisted.clone();
+                        self.settings.budget = format_budget(&self.settings.values.api_budget);
                         self.graph
                             .set_default(self.settings.values.default_edge_mode);
                         self.notice = Some((e, true));
@@ -240,4 +274,31 @@ pub(super) fn open_folder(path: PathBuf) -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+fn format_budget(v: &ApiBudgetSettings) -> [String; 3] {
+    [v.daily_warn_cents, v.daily_limit_cents, v.chat_limit_cents]
+        .map(|c| c.map_or_else(String::new, |c| format!("{}.{:02}", c / 100, c % 100)))
+}
+pub(crate) fn cents(s: &str) -> AppResult<Option<u32>> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let invalid =
+        || AppError::Validation("Enter a USD amount with up to two decimal places".into());
+    let (dollars, part) = s.split_once(['.', ',']).unwrap_or((s, ""));
+    if part.len() > 2
+        || (dollars.is_empty() && part.is_empty())
+        || !dollars
+            .bytes()
+            .chain(part.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    format!("{dollars}{part:0<2}")
+        .parse()
+        .map(Some)
+        .map_err(|_| invalid())
 }

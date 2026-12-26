@@ -756,10 +756,31 @@ impl canvas::Program<Msg> for Board<'_> {
             write(
                 &mut f,
                 p + Vector::new(14., 10.),
-                short(&a.name, 21),
+                short(
+                    &a.name,
+                    if a.verification_gate.is_some() {
+                        12
+                    } else {
+                        21
+                    },
+                ),
                 17.,
                 TEXT,
             );
+            if a.verification_gate.is_some() {
+                let pos = p + Vector::new(W - 84., 9.);
+                f.fill(
+                    &Path::rounded_rectangle(pos, Size::new(70., 20.), 5.into()),
+                    Color { a: 0.14, ..ACCENT },
+                );
+                write(
+                    &mut f,
+                    pos + Vector::new(7., 2.),
+                    lang.tr("Gate"),
+                    12.,
+                    ACCENT,
+                );
+            }
             let vendor = agent_provider(a);
             if a.auth_mode.channel() == AuthChannel::ApiKey {
                 let tint = crate::view::MANUAL;

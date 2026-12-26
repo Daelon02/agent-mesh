@@ -1874,3 +1874,302 @@ async fn fast_upstream_keeps_distinct_inputs_for_the_next_round() -> AppResult<(
         .is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn verified_retries_forward_only_one_passing_answer() -> AppResult<()> {
+    for rule in [
+        VerificationRule::JsonObject,
+        VerificationRule::RequiredSections(vec!["Findings".into()]),
+    ] {
+        let m = Mesh::new().await?;
+        let e = &m.engine;
+        let mut a = e.get_agent(A).await?;
+        a.verification_gate = Some(VerificationGateConfig {
+            rule,
+            max_retries: 1,
+        });
+        e.update_agent(&a).await?;
+        e.create_edge(A, B, AUTO, None).await?;
+        let mut events = e.subscribe();
+        m.send("first attempt").await?;
+        let calls = m.probe.calls.lock().await;
+        assert_eq!(calls.iter().map(|c| c.agent).collect::<Vec<_>>(), [A, A, B]);
+        assert!(
+            calls[1].prompt.starts_with("Verification failed.") && calls[1].prompt.len() <= 2048
+        );
+        let messages = e.list_messages(m.chat).await?;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(calls[2].prompt, messages[1].content);
+        let mut checks = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Event::VerificationFinished {
+                attempt, passed, ..
+            } = event
+            {
+                checks.push((attempt, passed));
+            }
+        }
+        assert_eq!(checks, [(0, false), (1, true)]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_gate_blocks_all_outgoing_routes() -> AppResult<()> {
+    let m = Mesh::new().await?;
+    let e = &m.engine;
+    let mut a = e.get_agent(A).await?;
+    a.verification_gate = Some(VerificationGateConfig {
+        rule: VerificationRule::ContainsAll(vec!["unobtainable".into()]),
+        max_retries: 2,
+    });
+    e.update_agent(&a).await?;
+    e.create_edge(A, B, AUTO, None).await?;
+    e.create_edge(A, C, EdgeMode::RequireApproval, None).await?;
+    m.send("try").await?;
+    assert_eq!(m.probe.calls.lock().await.len(), 3);
+    let graph = e.graph_snapshot(GraphScope::AllProjects).await?;
+    assert!(graph.pending_approvals.is_empty());
+    assert!(graph
+        .nodes
+        .iter()
+        .any(|n| n.agent.id == A && matches!(n.state, RunState::Failed { .. })));
+    assert_eq!(e.list_messages(m.chat).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn command_gate_waits_for_inbox_and_rejects_injection() -> AppResult<()> {
+    let m = Mesh::new().await?;
+    let e = &m.engine;
+    let tmp = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let dir = tmp.path().display().to_string();
+    let command = |program: &str, arg: &str, working_dir: &str| VerificationGateConfig {
+        rule: VerificationRule::Command {
+            program: program.into(),
+            args: vec![arg.into()],
+            working_dir: working_dir.into(),
+            approval: GateApprovalPolicy::AskInInbox,
+        },
+        max_retries: 2,
+    };
+    for program in [
+        "cmd.EXE", "pwsh", "bash", "sh", "x.ps1", "go.cmd", "test.bat", "env", "python3",
+    ] {
+        assert!(command(program, "check", &dir).validate().is_err());
+    }
+    for arg in [
+        "a|b",
+        "$(test)",
+        "--token=value",
+        "PATH=bad",
+        "--eval",
+        "x;exit",
+    ] {
+        assert!(command("cargo", arg, &dir).validate().is_err());
+    }
+    assert!(command("cargo", "check", "../").validate().is_err());
+    let mut a = e.get_agent(A).await?;
+    a.verification_gate = Some(command("git", "init", &dir));
+    e.update_agent(&a).await?;
+    let mut events = e.subscribe();
+    for decision in [None, Some(false), Some(true)] {
+        e.send_user_message(m.chat, "verify").await?;
+        let id = tokio::time::timeout(LIMIT, async {
+            loop {
+                if let Event::VerificationApprovalRequested { request } =
+                    events.recv().await.map_err(|_| AppError::Cancelled)?
+                {
+                    break Ok::<_, AppError>(request.id);
+                }
+            }
+        })
+        .await
+        .map_err(|_| AppError::Cancelled)??;
+        assert_eq!(
+            e.graph_snapshot(GraphScope::AllProjects)
+                .await?
+                .verification_approvals
+                .len(),
+            1
+        );
+        assert!(!tmp.path().join(".git").exists());
+        assert!(matches!(
+            e.rerun_from_agent(A, Some(m.chat)).await,
+            Err(AppError::Validation(_))
+        ));
+        if let Some(allow) = decision {
+            e.decide_verification(id, allow).await?;
+        } else {
+            e.cancel_run(m.chat).await?;
+        }
+        m.idle().await?;
+        assert!(e
+            .graph_snapshot(GraphScope::AllProjects)
+            .await?
+            .verification_approvals
+            .is_empty());
+        assert_eq!(tmp.path().join(".git").exists(), decision == Some(true));
+    }
+    assert_eq!(m.probe.calls.lock().await.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rerun_middle_node_reuses_input_and_files_without_upstream() -> AppResult<()> {
+    let m = Mesh::new().await?;
+    let e = &m.engine;
+    assert!(e.rerun_from_agent(A, None).await.is_err());
+    e.create_edge(A, B, AUTO, None).await?;
+    e.create_edge(B, C, AUTO, None).await?;
+    m.send("start").await?;
+    let chat = e.list_chats(B).await?[0].id;
+    assert!(e.rerun_from_agent(A, Some(chat)).await.is_err());
+    e.rerun_from_agent(B, None).await?;
+    m.idle().await?;
+    {
+        let calls = m.probe.calls.lock().await;
+        assert_eq!(
+            calls.iter().map(|c| c.agent).collect::<Vec<_>>(),
+            [A, B, C, B, C]
+        );
+        assert_eq!(calls[1].prompt, calls[3].prompt);
+    }
+    e.send_with_attachments(
+        chat,
+        "read",
+        vec![Attachment {
+            preview: AttachmentPreview {
+                name: "a.txt".into(),
+                size: 4,
+                thumbnail: None,
+            },
+            body: AttachmentBody::Text("file".into()),
+        }],
+    )
+    .await?;
+    m.idle().await?;
+    e.rerun_from_agent(B, Some(chat)).await?;
+    m.idle().await?;
+    let calls = m.probe.calls.lock().await;
+    assert!(calls[7].prompt.contains("a.txt") && calls[7].prompt.contains("file"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn utility_model_and_daily_chat_limits_guard_api_calls() -> AppResult<()> {
+    use axum::{routing::post, Json, Router};
+    use providers::CancellationToken;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use uuid::Uuid;
+    let m = Mesh::new().await?;
+    let e = &m.engine;
+    let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let server = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let service = ApiServiceConfig {
+        id: ApiServiceId(Uuid::now_v7()),
+        vendor: ApiVendor::OpenAi,
+        name: "Guardrails".into(),
+        base_url: Some(format!("http://{}", server.local_addr()?)),
+        created_at: 1,
+    };
+    let router=Router::new().route("/v1/responses",post(move|Json(v):Json<Value>|async move{
+ seen.lock().await.push(v["model"].clone());
+ let event=json!({"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"short summary"}]}],"usage":{"input_tokens":4000,"output_tokens":1}}});
+ format!("data: {event}\n\n")
+ }));
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(server, router).await;
+    });
+    e.save_api_service(&service).await?;
+    e.save_api_service_key(service.id, &Uuid::now_v7().to_string())
+        .await?;
+    let mut settings = e.load_settings().await?;
+    settings.compaction.keep_recent_turns = 1;
+    settings.utility_model = Some(UtilityModelConfig {
+        service_id: service.id,
+        model: ModelId("gpt-4o".into()),
+    });
+    e.save_settings(&settings).await?;
+    m.send("first").await?;
+    m.send("second").await?;
+    let summary = e.compact_chat(m.chat, CancellationToken::new()).await?;
+    assert_eq!(summary.summary_text, "short summary");
+    assert_eq!(*requests.lock().await, [json!("gpt-4o")]);
+    let stats = e.api_budget_status(Some(m.chat)).await?;
+    assert_eq!(stats.spent_nanos, 10_010_000);
+    assert_eq!(stats.chat_spent_nanos, Some(stats.spent_nanos));
+    assert_eq!(e.api_spending().await?[&service.id].replies, 0);
+    let mut b = e.get_agent(B).await?;
+    b.auth_mode = AuthMode::ApiKey {
+        secret_key_name: service.secret_key(),
+    };
+    b.selected_model = Some(ModelId("gpt-4o".into()));
+    e.update_agent(&b).await?;
+    let chat = e.create_chat(B, "budget").await?.id;
+    settings.api_budget = ApiBudgetSettings {
+        daily_warn_cents: Some(1),
+        daily_limit_cents: Some(3),
+        chat_limit_cents: Some(1),
+    };
+    e.save_settings(&settings).await?;
+    let mut events = e.subscribe();
+    e.send_user_message(chat, "under limit").await?;
+    m.idle().await?;
+    let mut warned = false;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, Event::ApiBudgetWarning { .. }) {
+            warned = true;
+        }
+    }
+    assert!(warned);
+    assert!(e.api_budget_status(Some(chat)).await?.exceeded);
+    assert!(!e.api_budget_status(None).await?.exceeded);
+    assert!(matches!(
+        e.send_user_message(chat, "over").await,
+        Err(AppError::Validation(_))
+    ));
+    e.create_edge(A, B, AUTO, None).await?;
+    m.send("blocked auto").await?;
+    assert_eq!(requests.lock().await.len(), 2);
+    settings.api_budget.daily_limit_cents = Some(2);
+    settings.api_budget.chat_limit_cents = None;
+    e.save_settings(&settings).await?;
+    assert!(e.api_budget_status(None).await?.exceeded);
+    assert!(matches!(
+        e.compact_chat(m.chat, CancellationToken::new()).await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        e.send_user_message(chat, "daily").await,
+        Err(AppError::Validation(_))
+    ));
+    m.send("daily auto").await?;
+    assert_eq!(requests.lock().await.len(), 2);
+    // Each correction is billed separately and checked before the next request.
+    b.verification_gate = Some(VerificationGateConfig {
+        rule: VerificationRule::JsonObject,
+        max_retries: 2,
+    });
+    e.update_agent(&b).await?;
+    settings.api_budget.daily_limit_cents = Some(4);
+    e.save_settings(&settings).await?;
+    e.send_user_message(chat, "only two attempts left").await?;
+    m.idle().await?;
+    assert_eq!(requests.lock().await.len(), 4);
+    assert_eq!(e.api_budget_status(None).await?.spent_nanos, 40_040_000);
+    assert_eq!(e.api_spending().await?[&service.id].replies, 2);
+    let replies = e.chat_usage(chat).await?;
+    assert!(replies
+        .values()
+        .any(|receipt| receipt.requests == 2 && receipt.cost_nanos == 20_020_000));
+    task.abort();
+    settings.api_budget = Default::default();
+    e.save_settings(&settings).await?;
+    e.delete_api_service(service.id).await?;
+    let fallback = e.compact_chat(m.chat, CancellationToken::new()).await?;
+    assert!(fallback.summary_text.starts_with("Goal: test."));
+    Ok(())
+}

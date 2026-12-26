@@ -23,6 +23,7 @@ pub(super) struct UserInput {
 }
 
 struct Job {
+    reply_id: MessageId,
     input_id: MessageId,
     run_id: RunId,
     agent: AgentConfig,
@@ -136,6 +137,45 @@ impl MeshOrchestrator {
             .ok_or_else(|| AppError::Storage("direct message was not inserted".into()))
     }
 
+    pub async fn rerun_from_agent(
+        &self,
+        agent_id: AgentId,
+        chat_id: Option<ChatId>,
+    ) -> AppResult<RunId> {
+        let mut state = self.state.lock().await;
+        let chat = match chat_id {
+            Some(id) => self.get_chat(id).await?,
+            None => self
+                .repo
+                .latest_chat(agent_id)
+                .await?
+                .ok_or_else(|| AppError::Validation("No chat to replay".into()))?,
+        };
+        if chat.agent_id != agent_id {
+            return Err(AppError::Validation("Chat belongs to another agent".into()));
+        }
+        if state.active.contains_key(&chat.id) {
+            return Err(busy());
+        }
+        let agent = self.get_agent(agent_id).await?;
+        let input = self
+            .repo
+            .replay_input(chat.id)
+            .await?
+            .ok_or_else(|| AppError::Validation("No user message to replay".into()))?;
+        validate_attachments(&input.files)?;
+        // Replay is a new local turn. Preserve the original delivery key and any draft.
+        let user = UserInput {
+            extra_sources: Vec::new(),
+            composer: None,
+            prompt: input.text,
+            files: input.files,
+        };
+        self.start(&mut state, agent, chat, user, MessageOrigin::Direct, 0)
+            .await?
+            .ok_or_else(|| AppError::Storage("Replay not inserted".into()))
+    }
+
     pub async fn cancel_run(&self, chat_id: ChatId) -> AppResult<()> {
         let state = self.state.lock().await;
         let run = state
@@ -179,6 +219,9 @@ impl MeshOrchestrator {
             return Err(AppError::Validation(
                 "Use Login or Refresh Models and choose a model before sending.".into(),
             ));
+        }
+        if agent.auth_mode.channel() == core_domain::AuthChannel::ApiKey {
+            self.check_budget(chat.id, true).await?;
         }
         let provider = self.provider(&agent).await?;
         if !provider.supports_images() && user.files.iter().any(|f| f.body.image().is_some()) {
@@ -228,6 +271,7 @@ impl MeshOrchestrator {
         );
         state.workers += 1;
         let job = Job {
+            reply_id: MessageId(Uuid::now_v7()),
             input_id: input.id,
             run_id,
             agent,
@@ -271,18 +315,21 @@ impl MeshOrchestrator {
     }
 
     async fn execute(&self, mut job: Job) {
-        let result = self.stream(&mut job).await;
+        let result = self.generate(&mut job).await;
         // The same lock orders cancellation and commit: once the commit wins,
         // cancel_run can no longer report that it stopped this generation.
         let mut state = self.state.lock().await;
         let reply = match result {
             Ok(_) if job.cancel.is_cancelled() => Err(AppError::Cancelled),
-            Ok(output) => self.commit(&job, output).await,
+            Ok((output, passed)) => self.commit(&job, output).await.map(|m| (m, passed)),
             Err(error) => Err(error),
         };
         let finished = state.active.remove(&job.chat.id);
         let terminal = match &reply {
-            Ok(_) => RunState::Completed,
+            Ok((_, true)) => RunState::Completed,
+            Ok((_, false)) => RunState::Failed {
+                message: "Verification failed. Automatic forwarding stopped.".into(),
+            },
             Err(AppError::Cancelled) => RunState::Cancelled,
             Err(error) => RunState::Failed {
                 message: safe_failure(error).into(),
@@ -293,7 +340,7 @@ impl MeshOrchestrator {
         if let Some(run) = finished {
             self.resume_queue(&mut state, job.chat.id, run.queue).await;
         }
-        if let Ok(message) = reply {
+        if let Ok((message, true)) = reply {
             let auto = self
                 .routes(&mut state, job.agent.id, &message, job.hop)
                 .await;
@@ -310,7 +357,7 @@ impl MeshOrchestrator {
         });
         validate_text(&output.full_text)?;
         let message = ChatMessage {
-            id: MessageId(Uuid::now_v7()),
+            id: job.reply_id,
             chat_id: job.chat.id,
             role: MessageRole::Assistant,
             content: output.full_text,
@@ -319,6 +366,7 @@ impl MeshOrchestrator {
             created_at: now_ms()?,
         };
         let receipt = match &job.agent.auth_mode {
+            _ if job.agent.verification_gate.is_some() => None,
             core_domain::AuthMode::ApiKey { secret_key_name } => Some((
                 core_domain::ApiServiceId::from_key(secret_key_name)?,
                 output
@@ -342,19 +390,87 @@ impl MeshOrchestrator {
         Ok(message)
     }
 
-    async fn stream(&self, job: &mut Job) -> AppResult<StreamOutput> {
+    async fn generate(&self, job: &mut Job) -> AppResult<(StreamOutput, bool)> {
+        use crate::verify::Verdict;
+        let mut correction = None;
+        let mut attempt = 0;
+        loop {
+            let output = self.stream(job, correction.take()).await?;
+            let Some(gate) = &job.agent.verification_gate else {
+                return Ok((output, true));
+            };
+            // Charge each attempt before any potentially long Inbox wait, even if cancelled.
+            if let core_domain::AuthMode::ApiKey { secret_key_name } = &job.agent.auth_mode {
+                self.repo
+                    .record_gate_usage(
+                        job.chat.id,
+                        now_ms()?,
+                        core_domain::ApiServiceId::from_key(secret_key_name)?,
+                        output
+                            .api_usage
+                            .unwrap_or_else(core_domain::ApiUsage::unreported),
+                        job.reply_id,
+                        attempt,
+                    )
+                    .await?;
+                self.emit(Event::ApiSpendChanged);
+            }
+            let verdict = self
+                .verify(
+                    &job.agent,
+                    job.chat.id,
+                    job.run_id,
+                    &output.full_text,
+                    &job.cancel,
+                )
+                .await?;
+            let passed = matches!(verdict, Verdict::Pass);
+            self.emit(Event::VerificationFinished {
+                chat_id: job.chat.id,
+                run_id: job.run_id,
+                attempt,
+                passed,
+                summary: verdict.summary().into(),
+            });
+            if !matches!(verdict, Verdict::Retry(_)) || attempt >= gate.max_retries.min(2) {
+                return Ok((output, passed));
+            }
+            if job.agent.auth_mode.channel() == core_domain::AuthChannel::ApiKey {
+                if let Err(e) = self.check_budget(job.chat.id, true).await {
+                    if matches!(&e,AppError::Validation(msg) if msg==crate::api::LIMIT) {
+                        return Ok((output, false));
+                    }
+                    return Err(e);
+                }
+            }
+            let detail = if core_domain::contains_credentials(verdict.summary()) {
+                "Check the required output format."
+            } else {
+                verdict.summary()
+            };
+            let note=format!("Verification failed. Correct the previous answer and return the complete result. {detail}");
+            correction = Some((output.full_text, note));
+            attempt += 1;
+        }
+    }
+
+    async fn stream(
+        &self,
+        job: &mut Job,
+        correction: Option<(String, String)>,
+    ) -> AppResult<StreamOutput> {
         if job.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
         let (tx, mut rx) = mpsc::channel(CHANNEL_SIZE);
-        let mut request = ChatRequest::new(std::mem::take(&mut job.input.prompt));
+        let mut request = ChatRequest::new(job.input.prompt.to_owned());
         let context = tokio::select! {
             biased;
             _=job.cancel.cancelled()=>return Err(AppError::Cancelled),
             result=self.knowledge_context(job.agent.id,&request.prompt,job.cancel.clone())=>result?,
         };
         request.prompt.insert_str(0, &context);
-        request.attach(&std::mem::take(&mut job.input.files));
+        request.attach(&job.input.files);
         let channel = job.agent.auth_mode.channel();
         let settings = self.load_settings().await?;
         request.history = self
@@ -386,6 +502,25 @@ impl MeshOrchestrator {
         request.system_prompt = (!system.is_empty()).then_some(system);
         if channel != core_domain::AuthChannel::ApiKey {
             request.external_thread_id = job.chat.external_thread_id.to_owned();
+        }
+        if let Some((mut previous, note)) = correction {
+            if request.external_thread_id.is_none() {
+                previous.truncate(previous.floor_char_boundary(64 * 1024));
+                let previous = previous
+                    .lines()
+                    .filter(|line| !core_domain::contains_credentials(line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                request
+                    .history
+                    .push((std::mem::replace(&mut request.prompt, note), previous));
+            } else {
+                request.prompt = note;
+            }
+        }
+        // Auto-compaction can itself have reached the budget since admission.
+        if channel == core_domain::AuthChannel::ApiKey {
+            self.check_budget(job.chat.id, false).await?;
         }
         request.model = job.agent.selected_model.to_owned();
         request.events = Some(tx);
@@ -482,6 +617,7 @@ fn safe_failure(error: &AppError) -> &'static str {
         }
         AppError::Auth(_) => "Authentication required",
         AppError::Storage(_) | AppError::NotFound(_) => "Failed to persist conversation",
+        AppError::Validation(s) if s == crate::api::LIMIT => crate::api::LIMIT,
         AppError::Validation(_) => "Invalid request or response",
         _ => "Generation failed",
     }

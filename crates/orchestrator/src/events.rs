@@ -43,6 +43,7 @@ pub struct FanInWaiting {
 
 #[derive(Debug, Clone, Default)]
 pub struct GraphSnapshot {
+    pub verification_approvals: Vec<VerificationApproval>,
     pub fan_in_waiting: Vec<FanInWaiting>,
     pub knowledge_bases: Vec<core_domain::KnowledgeCollection>,
     pub kb_agent_links: Vec<core_domain::KnowledgeAgentLink>,
@@ -71,7 +72,35 @@ pub enum ApprovalDecision {
 }
 
 #[derive(Debug, Clone)]
+pub struct VerificationApproval {
+    pub id: core_domain::VerificationId,
+    pub agent_id: AgentId,
+    pub chat_id: ChatId,
+    pub run_id: RunId,
+    pub program: String,
+    pub args: Vec<String>,
+    pub working_dir: String,
+}
+#[derive(Debug, Clone)]
 pub enum OrchestratorEvent {
+    VerificationApprovalRequested {
+        request: VerificationApproval,
+    },
+    VerificationApprovalClosed {
+        id: core_domain::VerificationId,
+    },
+    VerificationFinished {
+        chat_id: ChatId,
+        run_id: RunId,
+        attempt: u8,
+        passed: bool,
+        summary: String,
+    },
+    ApiBudgetWarning {
+        spent_nanos: u64,
+        warn_nanos: u64,
+    },
+    ApiSpendChanged,
     ProjectMemoryChanged {
         workspace_id: WorkspaceId,
     },

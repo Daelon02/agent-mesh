@@ -111,6 +111,7 @@ impl Fixture {
         for id in [agent, b, c] {
             engine
                 .create_agent(&AgentConfig {
+                    verification_gate: None,
                     fan_in_policy: Default::default(),
                     id,
                     name: id.to_string(),

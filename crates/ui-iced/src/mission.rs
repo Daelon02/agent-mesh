@@ -42,11 +42,12 @@ pub struct Mission {
 impl Mission {
     pub fn count(&self, graph: &GraphSnapshot, filter: Filter) -> usize {
         match filter {
-            Filter::Approvals => graph.pending_approvals.len(),
+            Filter::Approvals => graph.pending_approvals.len() + graph.verification_approvals.len(),
             Filter::Running => graph.runs.len() + graph.fan_in_waiting.len(),
             Filter::Unread => self.unread.len(),
             Filter::All => {
                 graph.pending_approvals.len()
+                    + graph.verification_approvals.len()
                     + graph.fan_in_waiting.len()
                     + graph.runs.len()
                     + self.unread.len()
@@ -74,7 +75,10 @@ impl Mission {
                     RunState::Completed if !self.committed.remove(run_id) => {
                         Outcome::Completed(String::new())
                     }
-                    RunState::Failed { message } => Outcome::Failed(message.to_owned()),
+                    RunState::Failed { message } => {
+                        self.committed.remove(run_id);
+                        Outcome::Failed(message.to_owned())
+                    }
                     _ => return,
                 };
                 self.unread.insert(*chat_id, (*run_id, outcome));

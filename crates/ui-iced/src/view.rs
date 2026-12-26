@@ -441,6 +441,86 @@ impl<T> Display for Choice<T> {
         f.write_str(&self.1)
     }
 }
+fn gate_editor(lang: UiLanguage, g: &gates::Editor) -> Ui<'static> {
+    use gates::{Input, Kind};
+    use GateApprovalPolicy::{AllowInProject, AskInInbox};
+    let choices = [
+        Kind::Off,
+        Kind::Json,
+        Kind::Sections,
+        Kind::Contains,
+        Kind::Command,
+    ]
+    .into_iter()
+    .map(|k| Choice(k, lang.tr(k.name()).into()))
+    .collect();
+    let mut fields = column![
+        section(lang.tr("Verification gate")),
+        pick(choices, Some(g.kind), "", |k| Msg::Gate(Input::Mode(k)))
+    ]
+    .spacing(8);
+    if g.kind != Kind::Off {
+        fields = fields.push(
+            row![
+                note(lang.tr("Max retries")),
+                horizontal_space(),
+                row((0..=2).map(|n| tab(
+                    &n.to_string(),
+                    Msg::Gate(Input::Retries(n)),
+                    g.retries == n
+                )))
+                .spacing(6)
+            ]
+            .align_y(Center),
+        );
+    }
+    match g.kind {
+        Kind::Sections | Kind::Contains => {
+            fields = fields.push(field(
+                lang.tr("Markers separated by commas"),
+                &g.markers,
+                |s| Msg::Gate(Input::Markers(s)),
+            ))
+        }
+        Kind::Command => {
+            fields = fields
+                .push(field(lang.tr("Executable"), &g.program, |s| {
+                    Msg::Gate(Input::Program(s))
+                }))
+                .push(field(
+                    lang.tr("Arguments · comma-separated or JSON array"),
+                    &g.args,
+                    |s| Msg::Gate(Input::Args(s)),
+                ))
+                .push(field(
+                    lang.tr("Absolute working directory"),
+                    &g.directory,
+                    |s| Msg::Gate(Input::Directory(s)),
+                ))
+                .push(pick(
+                    vec![
+                        Choice(AskInInbox, lang.tr("Ask in Inbox").into()),
+                        Choice(AllowInProject, lang.tr("Allow in project").into()),
+                    ],
+                    Some(g.approval),
+                    "",
+                    |p| Msg::Gate(Input::Approval(p)),
+                ));
+            if g.approval == AllowInProject {
+                fields = fields.push(
+                    text(
+                        lang.tr("Runs local code without confirmation. Use trusted projects only."),
+                    )
+                    .color(AMBER)
+                    .size(13),
+                );
+            }
+        }
+        _ => {}
+    }
+    fields.into()
+}
+
 fn policy_pick(
     lang: UiLanguage,
     current: FanInPolicy,
@@ -1054,6 +1134,7 @@ impl App {
             );
         }
         if matches!(f.dialog, Dialog::Agent(_)) {
+            fields = fields.push(gate_editor(lang, &f.gate));
             let api = f.channel == AuthChannel::ApiKey;
             fields = fields.push(
                 row![
@@ -1103,24 +1184,38 @@ impl App {
                     .on_action(Msg::System),
             );
         }
-        if let Some((n, _)) = &self.notice {
-            fields = fields.push(text(lang.notice(n)).color(RED).size(14));
+        let controls = row![
+            horizontal_space(),
+            soft(lang.tr("Cancel"), Msg::Close),
+            if self.saving {
+                note(lang.tr("Saving…"))
+            } else if remove {
+                danger(submit, Msg::Save)
+            } else {
+                action(submit, Msg::Save)
+            }
+        ]
+        .spacing(10)
+        .align_y(Center);
+        let notice = self
+            .notice
+            .as_ref()
+            .map(|(n, _)| text(lang.notice(n)).color(RED).size(14));
+        if matches!(f.dialog, Dialog::Agent(_)) {
+            let footer = column![notice, controls].spacing(8);
+            return container(column![
+                scrollable(container(fields).padding(24)).height(Fill),
+                container(footer)
+                    .padding([14, 24])
+                    .width(Fill)
+                    .style(|_| surface(SIDE, 10.))
+            ])
+            .width(505)
+            .height(640)
+            .style(|_| panel(PANEL))
+            .into();
         }
-        fields = fields.push(
-            row![
-                horizontal_space(),
-                soft(lang.tr("Cancel"), Msg::Close),
-                if self.saving {
-                    note(lang.tr("Saving…"))
-                } else if remove {
-                    danger(submit, Msg::Save)
-                } else {
-                    action(submit, Msg::Save)
-                }
-            ]
-            .spacing(10)
-            .align_y(Center),
-        );
+        fields = fields.push(notice).push(controls);
         container(scrollable(container(fields).padding(24)))
             .width(505)
             .max_height(640)
@@ -1742,16 +1837,37 @@ impl App {
             .filter(|a| g.visible(Some(a.workspace_id)))
         {
             let id = agent.id;
-            side = side
-                .push(iced::widget::rule::horizontal(10))
-                .push(section(&format!(
-                    "{} · {}",
-                    lang.tr("Fan-in mode"),
-                    short(&agent.name, 18)
-                )))
-                .push(policy_pick(lang, agent.fan_in_policy, move |p| {
-                    Msg::Run(Action::Policy(id, p))
-                }));
+            let kind = gates::Kind::of(agent.verification_gate.as_ref());
+            let node = column![
+                row![
+                    title(short(&agent.name, 18), 16),
+                    horizontal_space(),
+                    link(lang.tr("Edit"), Msg::Open(Dialog::Agent(Some(id))))
+                ]
+                .align_y(Center),
+                soft(
+                    format!(
+                        "{} · {}",
+                        lang.tr("Verification gate"),
+                        lang.tr(kind.name())
+                    ),
+                    Msg::Open(Dialog::Agent(Some(id)))
+                ),
+                soft(lang.tr("Re-run from node"), Msg::Run(Action::Replay(id))),
+                section(lang.tr("Fan-in mode")),
+                policy_pick(lang, agent.fan_in_policy, move |p| Msg::Run(
+                    Action::Policy(id, p)
+                ))
+            ]
+            .spacing(8);
+            side = column![
+                container(node)
+                    .padding(12)
+                    .width(Fill)
+                    .style(|_| panel(PANEL)),
+                side
+            ]
+            .spacing(14);
         }
         side = side
             .push(iced::widget::rule::horizontal(10))

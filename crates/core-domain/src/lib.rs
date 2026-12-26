@@ -5,6 +5,8 @@ mod attachment;
 mod context;
 pub use context::*;
 mod error;
+mod guardrails;
+pub use guardrails::*;
 mod graph;
 mod ids;
 mod knowledge;

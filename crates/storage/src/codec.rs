@@ -101,6 +101,16 @@ pub(super) fn node(row: SqliteRow) -> sqlx::Result<RemoteNodeConfig> {
 
 pub(super) fn agent(row: SqliteRow) -> sqlx::Result<AgentConfig> {
     Ok(AgentConfig {
+        verification_gate: row
+            .try_get::<Option<&str>, _>("verification_gate")?
+            .map(|s| {
+                let gate: core_domain::VerificationGateConfig =
+                    serde_json::from_str(s).map_err(|_| decode("Invalid verification gate"))?;
+                gate.validate()
+                    .map_err(|_| decode("Invalid verification gate"))?;
+                Ok::<_, sqlx::Error>(gate)
+            })
+            .transpose()?,
         fan_in_policy: variant(&row, "fan_in_policy")?,
         id: AgentId(id(&row, "id")?),
         workspace_id: WorkspaceId(id(&row, "workspace_id")?),

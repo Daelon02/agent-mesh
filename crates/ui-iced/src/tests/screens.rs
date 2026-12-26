@@ -1134,3 +1134,122 @@ async fn decision_quality_graph_memory_pin_and_budget_bilingual() -> AppResult<(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn execution_guardrails_bilingual_gate_inbox_replay_and_budget() -> AppResult<()> {
+    let (e, mut sel) = fixture().await?;
+    sel.split = None;
+    let mut a = e.get_agent(A).await?;
+    let dir = std::env::current_dir()?.display().to_string();
+    a.verification_gate = Some(VerificationGateConfig {
+        rule: VerificationRule::Command {
+            program: "cargo".into(),
+            args: vec!["check".into()],
+            working_dir: dir.clone(),
+            approval: GateApprovalPolicy::AskInInbox,
+        },
+        max_retries: 2,
+    });
+    e.update_agent(&a).await?;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    app.selection = sel;
+    app.feed.replace(Data::load(&e, sel).await?);
+    let request = orchestrator::VerificationApproval {
+        id: VerificationId(Uuid::now_v7()),
+        agent_id: A,
+        chat_id: CHAT,
+        run_id: RUN,
+        program: "cargo".into(),
+        args: vec!["check".into()],
+        working_dir: dir,
+    };
+    let n = app
+        .mission
+        .count(&app.feed.data.graph, mission::Filter::All);
+    app.feed.apply(Some(Event::VerificationApprovalRequested {
+        request: request.clone(),
+    }));
+    assert_eq!(
+        app.mission
+            .count(&app.feed.data.graph, mission::Filter::All),
+        n + 1
+    );
+    let service_id = ApiServiceId(Uuid::now_v7());
+    let model = ModelId("gpt-4o-mini".into());
+    app.api.profiles.push(orchestrator::ApiServiceStatus {
+        config: ApiServiceConfig {
+            id: service_id,
+            vendor: ApiVendor::OpenAi,
+            name: "Shared".into(),
+            base_url: None,
+            created_at: 1,
+        },
+        configured: true,
+        spending: Default::default(),
+        models: vec![ModelDescriptor {
+            provider_kind: ProviderKind::ChatGpt,
+            auth_channel: AuthChannel::ApiKey,
+            model_id: model.clone(),
+            display_name: model.0.clone(),
+            tier_hint: None,
+        }],
+    });
+    app.api.today = Some(1_250_000_000);
+    app.settings = settings::State::new(AppSettings {
+        utility_model: Some(UtilityModelConfig { service_id, model }),
+        api_budget: ApiBudgetSettings {
+            daily_warn_cents: Some(100),
+            daily_limit_cents: Some(500),
+            chat_limit_cents: Some(200),
+        },
+        ..Default::default()
+    });
+    for (lang, suffix) in [(UiLanguage::English, "en"), (UiLanguage::Ukrainian, "uk")] {
+        app.settings.values.ui_language = lang;
+        app.tab = Tab::Graph;
+        app.graph.editor.target = Some(A);
+        capture(&app, 1320, 850, &format!("replay-{suffix}"))?;
+        let frame = check_frame(&app, "replay", &[], 1., None)?;
+        assert!(frame
+            .iter()
+            .any(|s| s.contains(lang.tr("Re-run from node"))));
+        let form = Form::new(Dialog::Agent(Some(A)), &app.feed.data);
+        assert_eq!(form.gate.config()?, a.verification_gate);
+        app.form = Some(form);
+        capture(&app, 1190, 810, &format!("gate-{suffix}"))?;
+        app.form = None;
+        app.tab = Tab::Inbox;
+        capture(&app, 1090, 750, &format!("checks-{suffix}"))?;
+        let frame = check_frame(&app, "checks", &[], 1., None)?;
+        for label in ["Approve Check", "Reject Check"] {
+            assert!(frame.iter().any(|s| s.contains(lang.tr(label))));
+        }
+        app.tab = Tab::Settings;
+        app.settings.section = settings::Section::Api;
+        capture(&app, 1260, 860, &format!("guardrails-{suffix}"))?;
+        let frame = check_frame(&app, "budget", &[], 1., None)?;
+        for label in ["API budget guardrails", "Utility model", "Warning"] {
+            assert!(frame.iter().any(|s| s.contains(lang.tr(label))));
+        }
+    }
+    app.feed
+        .apply(Some(Event::VerificationApprovalClosed { id: request.id }));
+    assert_eq!(
+        app.mission
+            .count(&app.feed.data.graph, mission::Filter::All),
+        n
+    );
+    Ok(())
+}
+#[test]
+fn guardrail_decimal_limits_do_not_round_or_overflow() -> AppResult<()> {
+    assert_eq!(settings::cents("")?, None);
+    assert_eq!(settings::cents("0")?, Some(0));
+    assert_eq!(settings::cents("0.01")?, Some(1));
+    assert_eq!(settings::cents("11,9")?, Some(1190));
+    assert!(settings::cents("0.001").is_err());
+    assert!(settings::cents("42949672.96").is_err());
+    assert!(settings::cents("-2").is_err());
+    Ok(())
+}
