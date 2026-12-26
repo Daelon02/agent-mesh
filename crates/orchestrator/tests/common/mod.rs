@@ -33,6 +33,7 @@ pub struct Call {
 
 #[derive(Default)]
 pub struct Probe {
+    pub tool_outputs: Mutex<Vec<serde_json::Value>>,
     pub calls: Mutex<Vec<Call>>,
     pub logins: AtomicUsize,
 }
@@ -95,9 +96,18 @@ impl AgentProvider for Mock {
             let tool = tools
                 .first()
                 .ok_or_else(|| AppError::Validation("empty tools".into()))?;
-            let _ = host
+            if request.prompt == "auto" {
+                assert_eq!(tools.len(), 1);
+                assert_eq!(tool.name, "mesh_0_lookup");
+                assert!(host
+                    .call("mesh_0_blocked", serde_json::json!({}))
+                    .await
+                    .is_err());
+            }
+            let output = host
                 .call(&tool.name, serde_json::json!({"query":"sample"}))
                 .await?;
+            self.probe.tool_outputs.lock().await.push(output);
         }
         let tx = request
             .events
@@ -107,7 +117,27 @@ impl AgentProvider for Mock {
             .external_thread_id
             .as_deref()
             .map_or_else(|| Uuid::now_v7().to_string(), str::to_owned);
-        let reply = format!("{:?}({})", self.kind, request.prompt);
+        let reply = if request
+            .system_prompt
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Summarize the quoted"))
+        {
+            assert!(
+                request.history.is_empty()
+                    && request.external_thread_id.is_none()
+                    && request.tools.is_none()
+            );
+            if request.prompt.contains("offline fixture") {
+                return Err(AppError::Provider("offline".into()));
+            }
+            if request.prompt.contains("invalid fixture") {
+                "password=placeholder".into()
+            } else {
+                "Goal: test. Decisions: keep files.".into()
+            }
+        } else {
+            format!("{:?}({})", self.kind, request.prompt)
+        };
         let behavior = match request.prompt.as_str() {
             "pause" => "pause",
             "fail" => "fail",

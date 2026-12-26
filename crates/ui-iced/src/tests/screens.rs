@@ -4,6 +4,130 @@ use iced::{mouse::Cursor, Rectangle};
 use iced_widget::graphics::{damage, text::Text, Viewport};
 
 #[tokio::test]
+async fn scrolling_long_chat_keeps_damage_bounded() -> AppResult<()> {
+    let (e, mut sel) = fixture().await?;
+    sel.split = None;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let mut data = Data::load(&e, sel).await?;
+    let sample = concat!(
+        "## Компоненти\n\n",
+        "1. **Виберіть** `Desktop Build Support` у переліку платформ і підтвердьте, ",
+        "що зміни успішно застосовані для кожного проєкту.\n",
+        "2. Увімкніть `Universal Platform` для тестування. Перегляньте журнал, ",
+        "щоб переконатися, що залежності встановлено.\n",
+        "3. Збережіть налаштування для всіх цільових платформ.\n\n"
+    );
+    let history = (0..19)
+        .map(|i| {
+            let mut m = message(100 + i, CHAT, "");
+            if i % 2 == 1 {
+                m.role = MessageRole::User;
+                m.content = "Як перевірити налаштування?".into()
+            } else {
+                m.content = sample.repeat(if i == 16 { 25 } else { 8 })
+            }
+            Arc::new(m)
+        })
+        .collect();
+    data.history.insert(CHAT, history);
+    app.feed.replace(data);
+    for scale in [1., 1.5, 1.75] {
+        check_scroll(&app, scale)?;
+    }
+    Ok(())
+}
+
+fn check_scroll(app: &App, scale: f32) -> AppResult<()> {
+    let theme = view::theme(app.settings.values.theme_preset);
+    let (w, h) = ((1320. * scale) as u32, (844. * scale) as u32);
+    let viewport = Viewport::with_physical_size(Size::new(w, h), scale);
+    let bounds = Rectangle::with_size(viewport.logical_size());
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let mut pix =
+        tiny_skia::Pixmap::new(w, h).ok_or_else(|| AppError::Validation("pixels".into()))?;
+    let mut mask = tiny_skia::Mask::new(w, h).ok_or_else(|| AppError::Validation("mask".into()))?;
+    let mut ui = UserInterface::build(
+        app.view(),
+        viewport.logical_size(),
+        Default::default(),
+        &mut renderer,
+    );
+    let cursor = Cursor::Available(Point::new(830., 410.));
+    let mut previous = Vec::new();
+    for y in [0., 1., 3., 1., -1., -4.] {
+        let events = [
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Lines { x: 0., y },
+            }),
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            )),
+        ];
+        let _ = ui.update(
+            &events,
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &theme,
+            &iced_widget::core::renderer::Style {
+                text_color: theme.palette().text,
+            },
+            cursor,
+        );
+        let current = renderer.layers();
+        let rects = damage::group(
+            damage::diff(
+                &previous,
+                current,
+                |l| vec![l.bounds],
+                iced_tiny_skia::Layer::damage,
+            ),
+            bounds,
+        );
+        previous = current.to_vec();
+        renderer.draw(
+            &mut pix.as_mut(),
+            &mut mask,
+            &viewport,
+            &rects,
+            theme.palette().background,
+        );
+        if y == 0. {
+            continue;
+        }
+        // Bound repaint passes instead of timing the CI runner. Allow extra
+        // regions for the scrollbar and action buttons entering the viewport.
+        assert!(
+            (1..=8).contains(&rects.len()),
+            "scale {scale}, delta {y}: {rects:?}"
+        );
+        let mut full = pix.clone();
+        renderer.draw(
+            &mut full.as_mut(),
+            &mut mask,
+            &viewport,
+            &[bounds],
+            theme.palette().background,
+        );
+        let stale = pix
+            .data()
+            .iter()
+            .zip(full.data())
+            .position(|(a, b)| a.abs_diff(*b) > 2);
+        assert!(
+            stale.is_none(),
+            "stale channel {stale:?}, scale {scale}, delta {y}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn structured_reply_with_code_math_and_table() -> AppResult<()> {
     let (e, mut selection) = fixture().await?;
     selection.split = None;
@@ -42,6 +166,14 @@ fn total(items: &[u32]) -> u32 {
 }
 
 pub(super) fn paragraph_origin(renderer: &mut iced::Renderer, prefix: &str) -> AppResult<Point> {
+    paragraph_in_region(renderer, prefix, f32::NEG_INFINITY)
+}
+
+pub(super) fn paragraph_in_region(
+    renderer: &mut iced::Renderer,
+    prefix: &str,
+    min_x: f32,
+) -> AppResult<Point> {
     renderer
         .layers()
         .iter()
@@ -64,6 +196,7 @@ pub(super) fn paragraph_origin(renderer: &mut iced::Renderer, prefix: &str) -> A
                 .text()
                 .starts_with(prefix)
                 .then_some(*position * *transformation)
+                .filter(|p| p.x >= min_x)
         })
         .ok_or_else(|| AppError::Validation("missing selectable paragraph".into()))
 }
@@ -862,6 +995,57 @@ async fn ukrainian_screens_and_hover_repaints() -> AppResult<()> {
         if section == Appearance {
             assert!(screen.iter().any(|label| label == "Графіт і м’ята"));
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_meter_summary_editor_and_tool_artifacts_in_both_languages() -> AppResult<()> {
+    use crate::context::Input;
+    let (e, mut selection) = fixture().await?;
+    selection.split = None;
+    let (mut app, _) = App::boot(std::env::temp_dir());
+    app.engine = Some(e.clone());
+    let mut data = Data::load(&e, selection).await?;
+    assert!(data.budgets.contains_key(&CHAT));
+    data.budgets.insert(
+        CHAT,
+        ContextBreakdown {
+            history_tokens: 17_000,
+            ..Default::default()
+        },
+    );
+    data.summaries.insert(
+        CHAT,
+        ChatSummary {
+            chat_id: CHAT,
+            through_message_id: MessageId(CHAT.0),
+            summary_text: "Goal / Мета".into(),
+            token_estimate: 4,
+            updated_at: 1,
+        },
+    );
+    data.outputs.insert(
+        CHAT,
+        vec![ToolArtifact {
+            chat_id: CHAT,
+            run_id: RunId(CHAT.0),
+            call_id: ToolCallId(CHAT.0),
+            label: "docs.search".into(),
+        }],
+    );
+    app.feed.replace(data);
+    app.selection = selection;
+    for (lang, suffix) in [(UiLanguage::English, "en"), (UiLanguage::Ukrainian, "uk")] {
+        app.settings.values.ui_language = lang;
+        app.inspector = Some((CHAT, view::InspectorTab::Lineage));
+        capture(&app, 1320, 900, &format!("context-{suffix}"))?;
+        let _ = app.update(Msg::Context(Input::Edit(CHAT)));
+        assert!(app.context.editors.contains_key(&CHAT));
+        capture(&app, 1060, 690, "")?;
+        let _ = app.update(Msg::Context(Input::Discard(CHAT)));
+        app.inspector = Some((CHAT, view::InspectorTab::Artifacts));
+        capture(&app, 1320, 900, &format!("outputs-{suffix}"))?;
     }
     Ok(())
 }

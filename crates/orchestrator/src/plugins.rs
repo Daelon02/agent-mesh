@@ -272,31 +272,94 @@ impl MeshOrchestrator {
         cancel: CancellationToken,
         request: &mut providers::ChatRequest,
     ) -> AppResult<String> {
+        let (rules, entries) = self.context_plugins(agent, Discovery::Connect).await?;
+        if !entries.is_empty() {
+            request.tools = Some(Arc::new(Host {
+                manager: self.mcp.clone(),
+                repo: self.repo.clone(),
+                entries,
+                chat,
+                run,
+                cancel,
+            }))
+        }
+        Ok(rules)
+    }
+    pub(super) async fn plugin_budget(&self, agent: &AgentConfig) -> AppResult<(u32, u32)> {
+        let (skills, entries) = self.context_plugins(agent, Discovery::Cached).await?;
+        let schemas = entries
+            .into_iter()
+            .map(|e| {
+                let t = e.spec;
+                json!({"name":t.name,"description":t.description,"parameters":t.schema})
+            })
+            .collect::<Vec<_>>();
+        Ok((
+            estimated_tokens(&skills),
+            if schemas.is_empty() {
+                0
+            } else {
+                estimated_tokens(&Value::Array(schemas).to_string())
+            },
+        ))
+    }
+    async fn context_plugins(
+        &self,
+        agent: &AgentConfig,
+        mode: Discovery,
+    ) -> AppResult<(String, Vec<Entry>)> {
         let matches = |id, model: &Option<ModelId>| {
             agent.id == id && (model.is_none() || *model == agent.selected_model)
         };
-        let mut rules = vec![];
-        for b in self
-            .repo
-            .list_skill_bindings()
-            .await?
-            .iter()
-            .filter(|b| matches(b.agent_id, &b.model))
-        {
+        let mut skills = self.repo.list_skill_bindings().await?;
+        skills.sort_by_key(|b| b.skill_id.0);
+        let mut rules = Vec::new();
+        for b in skills.into_iter().filter(|b| matches(b.agent_id, &b.model)) {
             let skill = self.repo.get_skill(b.skill_id).await?;
             rules.push(format!("## {}\n{}", skill.name, skill.body));
         }
-        let mut entries = vec![];
-        for b in self
-            .repo
-            .list_mcp_bindings()
-            .await?
+        let mut entries = Vec::new();
+        let mut bindings = self.repo.list_mcp_bindings().await?;
+        bindings.sort_by_key(|b| b.server_id.0);
+        for b in bindings
             .into_iter()
             .filter(|b| matches(b.agent_id, &b.model))
         {
+            let allowed = b
+                .allowed_tools
+                .as_ref()
+                .map(|names| names.iter().map(String::as_str).collect::<HashSet<_>>());
+            if allowed.as_ref().is_some_and(HashSet::is_empty) {
+                continue;
+            }
             let cfg = self.repo.get_mcp_server(b.server_id).await?;
-            let server = self.mcp.connect(&cfg, false).await?;
-            for tool in &server.tools {
+            let server = match mode {
+                Discovery::Connect => self.mcp.connect(&cfg, false).await?,
+                Discovery::Cached => {
+                    let cached = self
+                        .mcp
+                        .clients
+                        .lock()
+                        .await
+                        .get(&cfg.id)
+                        .filter(|c| c.cfg == cfg)
+                        .cloned();
+                    let Some(c) = cached else { continue };
+                    c
+                }
+            };
+            let mut tools = server
+                .tools
+                .iter()
+                .filter(|t| {
+                    allowed
+                        .as_ref()
+                        .is_none_or(|set| set.contains(t.name.as_str()))
+                })
+                .collect::<Vec<_>>();
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
+            let binding = Arc::new(b);
+            for tool in tools {
                 let alias = format!(
                     "mesh_{}_{}",
                     entries.len(),
@@ -314,29 +377,29 @@ impl MeshOrchestrator {
                     },
                     label: format!("{}.{}", cfg.name, tool.name),
                     name: tool.name.clone(),
-                    binding: b.clone(),
+                    binding: binding.clone(),
                     server: server.clone(),
                 });
             }
         }
-        if !entries.is_empty() {
-            request.tools = Some(Arc::new(Host {
-                manager: self.mcp.clone(),
-                repo: self.repo.clone(),
-                entries,
-                chat,
-                run,
-                cancel,
-            }))
-        }
-        Ok(rules.join("\n\n"))
+        Ok((rules.join("\n\n"), entries))
     }
+    pub async fn tool_artifacts(&self, chat: ChatId) -> AppResult<Vec<ToolArtifact>> {
+        self.repo.tool_artifacts(chat).await
+    }
+    pub async fn tool_output(&self, chat: ChatId, id: ToolCallId) -> AppResult<String> {
+        self.repo.tool_output(chat, id).await
+    }
+}
+enum Discovery {
+    Connect,
+    Cached,
 }
 struct Entry {
     spec: ToolSpec,
     label: String,
     name: String,
-    binding: AgentMcpBinding,
+    binding: Arc<AgentMcpBinding>,
     server: Arc<Connection>,
 }
 struct Host {
@@ -440,7 +503,32 @@ impl ToolHost for Host {
             .client
             .call_tool(&entry.name, arguments, self.cancel.clone())
             .await?;
+        let value = serde_json::to_value(&output)
+            .map_err(|_| AppError::Provider("Invalid MCP result".into()))?;
+        let full = value.to_string();
+        let result = if full.len() > 12 * 1024 {
+            let artifact = ToolArtifact {
+                chat_id: self.chat,
+                run_id: self.run,
+                call_id: guard.request.id,
+                label: entry.label.clone(),
+            };
+            self.repo.save_tool_artifact(&artifact, &full).await?;
+            let preview = tool_preview(&full);
+            json!({"isError":output.is_error,"content":[{"type":"text","text":preview}]})
+        } else {
+            value
+        };
         guard.success = !output.is_error;
-        serde_json::to_value(output).map_err(|_| AppError::Provider("Invalid MCP result".into()))
+        Ok(result)
     }
+}
+
+fn tool_preview(full: &str) -> String {
+    let head = &full[..full.floor_char_boundary(10 * 1024)];
+    let tail = &full[full.ceil_char_boundary(full.len() - 1024)..];
+    format!(
+        "{head}\n…\n{tail}\n[Truncated: full tool output ({} KiB) saved to Artifacts]",
+        full.len().div_ceil(1024)
+    )
 }

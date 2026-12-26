@@ -4,6 +4,21 @@ use iced::widget::column;
 use orchestrator::PluginChange as Change;
 use uuid::Uuid;
 
+fn tool_check(
+    theme: &Theme,
+    status: iced::widget::checkbox::Status,
+) -> iced::widget::checkbox::Style {
+    let mut style = iced::widget::checkbox::primary(theme, status);
+    style.icon_color = theme.palette().primary;
+    style.background = RAISED.into();
+    style.border.color = if matches!(status, iced::widget::checkbox::Status::Hovered { .. }) {
+        theme.palette().primary
+    } else {
+        MUTED
+    };
+    style
+}
+
 fn msg(i: I) -> Msg {
     Msg::Plugin(i)
 }
@@ -564,8 +579,10 @@ impl App {
                 .and_then(|b| b.model.clone())
                 .or_else(|| sb.and_then(|b| b.model.clone()));
             let policy = mb.map(|b| b.policy).unwrap_or_default();
+            let allowed = mb.and_then(|b| b.allowed_tools.clone());
             let bind = move |model, policy| match (server, skill) {
                 (Some(server_id), _) => change(Change::Bind(AgentMcpBinding {
+                    allowed_tools: allowed.clone(),
                     agent_id: id,
                     server_id,
                     model,
@@ -614,6 +631,68 @@ impl App {
                     .on_press(toggle),
             );
             if enabled {
+                if let Some((binding, tools)) = mb
+                    .and_then(|b| c.tools.get(&b.server_id).map(|tools| (b, tools)))
+                    .filter(|(_, t)| !t.is_empty())
+                {
+                    use iced::widget::checkbox;
+                    let names = Arc::new(tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
+                    let all = binding.allowed_tools.is_none();
+                    let selected = binding.allowed_tools.as_ref().map(|names| {
+                        names
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<std::collections::HashSet<_>>()
+                    });
+                    let enabled = |name: &String| {
+                        selected
+                            .as_ref()
+                            .is_none_or(|set| set.contains(name.as_str()))
+                    };
+                    let n = names.iter().filter(|t| enabled(t)).count();
+                    let m = names.len();
+                    let current = binding.clone();
+                    list = list.push(
+                        row![
+                            checkbox(all)
+                                .style(tool_check)
+                                .label(l.tr("All tools"))
+                                .on_toggle(move |on| {
+                                    let mut b = current.clone();
+                                    b.allowed_tools = (!on).then(Vec::new);
+                                    change(Change::Bind(b))
+                                }),
+                            horizontal_space(),
+                            note(localized!(l, "{n} / {m} tools", "Інструменти {n} / {m}"))
+                        ]
+                        .align_y(Center),
+                    );
+                    let binding = Arc::new(binding.clone());
+                    for name in names.iter() {
+                        let checked = enabled(name);
+                        let name = name.clone();
+                        let original = binding.clone();
+                        let names = names.clone();
+                        let toggle = checkbox(checked)
+                            .style(tool_check)
+                            .label(name.clone())
+                            .size(15)
+                            .text_size(13)
+                            .on_toggle(move |on| {
+                                let mut b = (*original).clone();
+                                let allowed = b
+                                    .allowed_tools
+                                    .get_or_insert_with(|| names.as_ref().clone());
+                                allowed.retain(|t| *t != name);
+                                if on {
+                                    allowed.push(name.clone());
+                                }
+                                allowed.sort();
+                                change(Change::Bind(b))
+                            });
+                        list = list.push(container(toggle).padding(iced::Padding::ZERO.left(16)));
+                    }
+                }
                 if server.is_some() {
                     let opt =
                         |label: &str, p| tab(l.tr(label), bind(model.clone(), p), policy == p);

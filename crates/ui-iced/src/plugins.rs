@@ -209,7 +209,10 @@ impl App {
                     Ok(Update::Models(id, list)) => {
                         s.models.insert(id, list);
                     }
-                    Ok(Update::Saved(cat)) => s.catalog = Arc::unwrap_or_clone(cat),
+                    Ok(Update::Saved(cat)) => {
+                        s.catalog = Arc::unwrap_or_clone(cat);
+                        return self.reload();
+                    }
                     Ok(Update::Sources(items, cat)) => {
                         s.plugins = items;
                         s.section = Section::Plugins;

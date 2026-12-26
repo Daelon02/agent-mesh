@@ -208,6 +208,80 @@ enum EdgeWrite {
 
 #[async_trait]
 impl MeshRepository for SqliteRepository {
+    async fn load_chat_summary(&self, chat: ChatId) -> AppResult<Option<core_domain::ChatSummary>> {
+        use sqlx::Row;
+        let summary=sqlx::query("SELECT through_message_id,summary_text,token_estimate,updated_at FROM chat_summaries WHERE chat_id=?")
+            .bind(chat.to_string()).try_map(|r|Ok(core_domain::ChatSummary{
+                chat_id:chat,through_message_id:MessageId(codec::id(&r,"through_message_id")?),
+                summary_text:r.try_get("summary_text")?,token_estimate:r.try_get("token_estimate")?,updated_at:r.try_get("updated_at")?
+            })).fetch_optional(&self.pool).await.map_err(db)?;
+        if let Some(s) = &summary {
+            s.validate()?;
+        }
+        Ok(summary)
+    }
+
+    async fn save_chat_summary(&self, s: &core_domain::ChatSummary) -> AppResult<()> {
+        s.validate()?;
+        changed(sqlx::query("INSERT INTO chat_summaries(chat_id,through_message_id,summary_text,token_estimate,updated_at)
+          SELECT chat_id,id,?,?,? FROM messages WHERE chat_id=? AND id=?
+          ON CONFLICT(chat_id) DO UPDATE SET through_message_id=excluded.through_message_id,
+          summary_text=excluded.summary_text,token_estimate=excluded.token_estimate,updated_at=excluded.updated_at")
+          .bind(&s.summary_text).bind(s.token_estimate).bind(s.updated_at).bind(s.chat_id.to_string()).bind(s.through_message_id.to_string())
+          .execute(&self.pool).await,"summary boundary")
+    }
+    async fn clear_chat_summary(&self, chat: ChatId) -> AppResult<()> {
+        sqlx::query("DELETE FROM chat_summaries WHERE chat_id=?")
+            .bind(chat.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+    async fn save_tool_artifact(
+        &self,
+        a: &core_domain::ToolArtifact,
+        output: &str,
+    ) -> AppResult<()> {
+        sqlx::query(
+            "INSERT INTO tool_artifacts(call_id,chat_id,run_id,label,output) VALUES(?,?,?,?,?)",
+        )
+        .bind(a.call_id.to_string())
+        .bind(a.chat_id.to_string())
+        .bind(a.run_id.to_string())
+        .bind(&a.label)
+        .bind(output)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+    async fn tool_artifacts(&self, chat: ChatId) -> AppResult<Vec<core_domain::ToolArtifact>> {
+        use sqlx::Row;
+        sqlx::query(
+            "SELECT run_id,call_id,label FROM tool_artifacts WHERE chat_id=? ORDER BY call_id DESC",
+        )
+        .bind(chat.to_string())
+        .try_map(|r| {
+            Ok(core_domain::ToolArtifact {
+                chat_id: chat,
+                run_id: core_domain::RunId(codec::id(&r, "run_id")?),
+                call_id: core_domain::ToolCallId(codec::id(&r, "call_id")?),
+                label: r.try_get("label")?,
+            })
+        })
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+    async fn tool_output(&self, chat: ChatId, id: core_domain::ToolCallId) -> AppResult<String> {
+        sqlx::query_scalar("SELECT output FROM tool_artifacts WHERE chat_id=? AND call_id=?")
+            .bind(chat.to_string())
+            .bind(id.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)
+    }
     async fn load_settings(&self) -> AppResult<core_domain::AppSettings> {
         let json: Option<String> =
             sqlx::query_scalar("SELECT value_json FROM app_settings WHERE key = ?")
@@ -635,6 +709,12 @@ impl MeshRepository for SqliteRepository {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        let boundary: Option<String> =
+            sqlx::query_scalar("SELECT through_message_id FROM chat_summaries WHERE chat_id=?")
+                .bind(&src)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
         for old in ids {
             let new = uuid::Uuid::now_v7().to_string();
             // A snapshot is not a second delivery. Keep the original delivery key on its owner.
@@ -648,6 +728,11 @@ impl MeshRepository for SqliteRepository {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+            if boundary.as_ref() == Some(&old) {
+                sqlx::query("INSERT INTO chat_summaries(chat_id,through_message_id,summary_text,token_estimate,updated_at)
+                SELECT ?,?,summary_text,token_estimate,updated_at FROM chat_summaries WHERE chat_id=?")
+                .bind(&id).bind(&new).bind(&src).execute(&mut *tx).await.map_err(db)?;
+            }
             sqlx::query(
                 "INSERT INTO message_attachments (message_id,ordinal,name,size,thumbnail)
                 SELECT ?,ordinal,name,size,thumbnail FROM message_attachments WHERE message_id=?",
@@ -771,7 +856,7 @@ impl MeshRepository for SqliteRepository {
     async fn recent_documents(
         &self,
         chat: ChatId,
-        exclude: MessageId,
+        exclude: Option<MessageId>,
     ) -> AppResult<Vec<(MessageId, String, String)>> {
         use sqlx::Row;
         // Fetch only text, without loading originals or thumbnails into memory.
@@ -779,11 +864,11 @@ impl MeshRepository for SqliteRepository {
             "SELECT m.id, a.name, substr(f.extracted_text, 1, 4096) AS excerpt
             FROM messages m JOIN message_attachments a ON m.id=a.message_id
             JOIN attachment_files f ON f.message_id=a.message_id AND f.ordinal=a.ordinal
-            WHERE m.chat_id=? AND m.id<>? AND f.extracted_text IS NOT NULL
+            WHERE m.chat_id=? AND m.id IS NOT ? AND f.extracted_text IS NOT NULL
             ORDER BY m.created_at DESC, m.id DESC, a.ordinal LIMIT 16",
         )
         .bind(chat.to_string())
-        .bind(exclude.to_string())
+        .bind(exclude.map(|v| v.to_string()))
         .try_map(|row| {
             Ok((
                 MessageId(codec::id(&row, "id")?),
@@ -915,7 +1000,7 @@ impl MeshRepository for SqliteRepository {
         let inserted = result.rows_affected() == 1;
         if inserted {
             if let Some((profile, usage)) = receipt {
-                api::insert_usage(&mut tx, value.id, profile, usage).await?;
+                api::insert_usage(&mut tx, Some(value.id), profile, usage).await?;
             }
             if let Some(chat) = composer {
                 sqlx::query("DELETE FROM chat_drafts WHERE chat_id = ?")

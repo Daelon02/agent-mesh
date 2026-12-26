@@ -1,5 +1,6 @@
 use super::*;
 mod backdrop;
+mod budget;
 mod commands;
 pub(crate) mod drag;
 mod inbox;
@@ -18,6 +19,7 @@ mod preferences;
 mod rail;
 mod shell;
 mod surface;
+mod transcript;
 mod usage;
 use iced::{
     color,
@@ -1179,7 +1181,7 @@ impl App {
             layout = layout.push(banner);
         }
         if let Some(id) = chat {
-            let mut feed = column![].spacing(19).padding([22, 20]).max_width(820);
+            let mut feed = column![].spacing(19);
             if let Some(history) = d.history.get(&id) {
                 if history.is_empty() {
                     feed = feed.push(note(lang.tr("Send a message to start this conversation.")));
@@ -1445,8 +1447,15 @@ impl App {
             );
             let mut buttons = row![
                 menu,
-                container(model).max_width(if split { 145 } else { 280 }),
+                container(model).max_width(if split {
+                    112
+                } else if self.inspector.is_some() {
+                    155
+                } else {
+                    218
+                }),
                 self.plugin_pill(agent, selected_model),
+                self.token_meter(id, input, split || self.inspector.is_some()),
                 horizontal_space()
             ]
             .align_y(Center)
@@ -1538,10 +1547,7 @@ impl App {
                 ..surface(COMPOSER, 16.)
             });
             layout = layout
-                .push(selectable::feed(
-                    id,
-                    container(feed.width(Fill)).center_x(Fill),
-                ))
+                .push(selectable::feed(id, transcript::transcript(feed)))
                 .push(
                     container(container(bar).max_width(780))
                         .padding(if split { 10 } else { 18 })

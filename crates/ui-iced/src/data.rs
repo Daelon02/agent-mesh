@@ -109,6 +109,9 @@ pub struct Data {
     pub restored: HashMap<ChatId, ChatDraft>,
     pub versions: HashMap<ChatId, orchestrator::DraftVersion>,
     pub api_usage: HashMap<MessageId, ApiUsage>,
+    pub budgets: HashMap<ChatId, ContextBreakdown>,
+    pub summaries: HashMap<ChatId, ChatSummary>,
+    pub outputs: HashMap<ChatId, Vec<ToolArtifact>>,
     pub history: HashMap<ChatId, Vec<Arc<ChatMessage>>>,
     pub attachments: HashMap<MessageId, Vec<crate::attachments::Card>>,
     pub code: HashMap<MessageId, Vec<(String, Arc<str>)>>,
@@ -455,6 +458,12 @@ impl Data {
                     data.versions.insert(id, version);
                     data.restored.insert(id, draft);
                 }
+                data.budgets
+                    .insert(id, engine.estimate_context(id, "").await?);
+                if let Some(summary) = engine.chat_summary(id).await? {
+                    data.summaries.insert(id, summary);
+                }
+                data.outputs.insert(id, engine.tool_artifacts(id).await?);
                 data.history.insert(
                     id,
                     engine
@@ -657,6 +666,12 @@ impl Feed {
                 self.drafts.clear();
                 self.finishing.clear();
             }
+            // Standalone compact operations have no assistant message to commit.
+            Some(Event::RunProgress {
+                run_id,
+                stage: ReplyStage::Compacting,
+                ..
+            }) if !self.drafts.contains_key(&run_id) => return false,
             Some(Event::RunProgress {
                 chat_id,
                 run_id,

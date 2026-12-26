@@ -360,39 +360,68 @@ impl Widget<Msg, Theme, Renderer> for SelectableRichText {
                 }
             };
             for line in p.buffer().layout_runs() {
+                let y = bounds.y + line.line_top;
+                if y + line.line_height <= clip.y || y >= clip.y + clip.height {
+                    continue;
+                }
                 let start = self
                     .content
                     .lines
                     .get(line.line_i)
                     .copied()
                     .unwrap_or_default();
+                // Tiny Skia computes damage per quad. Batch contiguous glyphs
+                // in visual order, keeping selection above the other marks.
+                let mut paint = |[code, strike, selected]: [bool; 3], area: Rectangle| {
+                    if code {
+                        rect(area, RAISED);
+                    }
+                    if strike {
+                        rect(
+                            Rectangle {
+                                y: area.center_y(),
+                                height: 1.3,
+                                ..area
+                            },
+                            TEXT,
+                        );
+                    }
+                    if selected {
+                        rect(area, highlight);
+                    }
+                };
+                const GLYPH_EPSILON: f32 = 0.01;
+                let mut pending: Option<([bool; 3], Rectangle)> = None;
                 for g in line.glyphs {
                     let area = Rectangle {
                         x: bounds.x + g.x,
-                        y: bounds.y + line.line_top,
+                        y,
                         width: g.w,
                         height: line.line_height,
                     };
-                    if let Some(run) = self.content.parts.get(g.metadata) {
-                        if run.inline_code {
-                            rect(area, RAISED);
-                        }
-                        if run.strike {
-                            rect(
-                                Rectangle {
-                                    y: area.center_y(),
-                                    height: 1.3,
-                                    ..area
-                                },
-                                TEXT,
-                            );
-                        }
-                    }
-                    if state.selection.as_ref().is_some_and(|range| {
+                    let run = self.content.parts.get(g.metadata);
+                    let selected = state.selection.as_ref().is_some_and(|range| {
                         start + g.end > range.start && start + g.start < range.end
-                    }) {
-                        rect(area, highlight);
+                    });
+                    let marks = [
+                        run.is_some_and(|r| r.inline_code),
+                        run.is_some_and(|r| r.strike),
+                        selected,
+                    ];
+                    if let Some((previous, span)) = pending.take() {
+                        if previous == marks
+                            && area.x <= span.x + span.width + GLYPH_EPSILON
+                            && span.x <= area.x + area.width + GLYPH_EPSILON
+                        {
+                            pending = Some((marks, span.union(&area)));
+                            continue;
+                        }
+                        paint(previous, span);
                     }
+                    pending = (marks != [false; 3]).then_some((marks, area));
+                }
+                if let Some((marks, span)) = pending {
+                    paint(marks, span);
                 }
             }
         }

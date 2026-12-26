@@ -904,11 +904,11 @@ async fn plugin_permissions_skills_and_cancellation() -> AppResult<()> {
                     let result = match v["method"].as_str() {
                         Some("initialize") => json!({"protocolVersion":"2025-06-18"}),
                         Some("tools/list") => {
-                            json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]})
+                            json!({"tools":[{"name":"blocked","inputSchema":{"type":"object"}},{"name":"lookup","inputSchema":{"type":"object"}}]})
                         }
                         Some("tools/call") => {
                             count.fetch_add(1, Ordering::SeqCst);
-                            json!({"content":[]})
+                            json!({"content":[{"type":"text","text":"🦀".repeat(4096)}],"structuredContent":{"end":"tail"}})
                         }
                         _ => json!({}),
                     };
@@ -950,6 +950,7 @@ async fn plugin_permissions_skills_and_cancellation() -> AppResult<()> {
     e.change_plugin(skill(None)).await?;
     let bind = |policy, model| {
         Change::Bind(AgentMcpBinding {
+            allowed_tools: Some(vec!["lookup".into()]),
             agent_id: A,
             server_id,
             model,
@@ -957,7 +958,62 @@ async fn plugin_permissions_skills_and_cancellation() -> AppResult<()> {
         })
     };
     e.change_plugin(bind(McpApprovalPolicy::Auto, None)).await?;
+    let early = SkillId(Uuid::from_u128(1));
+    e.change_plugin(Change::Skill(SkillRecord {
+        id: early,
+        name: "Zulu".into(),
+        body: "First rule".into(),
+        description: String::new(),
+        source: "local".into(),
+    }))
+    .await?;
+    e.change_plugin(Change::SkillBind(AgentSkillBinding {
+        agent_id: A,
+        skill_id: early,
+        model: None,
+    }))
+    .await?;
+    e.save_settings(&AppSettings {
+        global_instructions: "Global".into(),
+        ..Default::default()
+    })
+    .await?;
+    let before = e.estimate_context(mesh.chat, "").await?;
+    assert!(before.skills_tokens > 0 && before.mcp_tokens == 0);
     mesh.send("auto").await?;
+    {
+        let calls = mesh.probe.calls.lock().await;
+        let s = calls[0].system.as_deref().unwrap_or_default();
+        assert!(s.starts_with("Global") && s.ends_with("instruction"));
+        assert!(s.contains("First rule") && s.find("First rule") < s.find("Read examples"));
+        let outputs = mesh.probe.tool_outputs.lock().await;
+        let preview = outputs[0]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            preview.len() < 12 * 1024
+                && preview.contains("[Truncated: full tool output (17 KiB) saved to Artifacts]")
+        );
+        assert!(preview.contains("tail"));
+    }
+    let saved = e.tool_artifacts(mesh.chat).await?;
+    assert_eq!(saved.len(), 1);
+    let full = e.tool_output(mesh.chat, saved[0].call_id).await?;
+    let parsed: Value =
+        serde_json::from_str(&full).map_err(|_| AppError::Storage("artifact".into()))?;
+    assert_eq!(parsed["content"][0]["text"], "🦀".repeat(4096));
+    assert_eq!(parsed["structuredContent"]["end"], "tail");
+    assert!(e.estimate_context(mesh.chat, "").await?.mcp_tokens > 0);
+    e.change_plugin(Change::Bind(AgentMcpBinding {
+        agent_id: A,
+        server_id,
+        model: None,
+        policy: McpApprovalPolicy::Auto,
+        allowed_tools: Some(vec![]),
+    }))
+    .await?;
+    assert_eq!(e.estimate_context(mesh.chat, "").await?.mcp_tokens, 0);
+    mesh.send("no tools").await?;
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert!(mesh.probe.calls.lock().await[0]
         .system
@@ -1026,6 +1082,7 @@ async fn changed_mcp_endpoint_does_not_reuse_auth_or_bindings() -> AppResult<()>
         .save_secret(&cfg, key.clone(), uuid::Uuid::now_v7().to_string())
         .await?;
     e.change_plugin(Change::Bind(AgentMcpBinding {
+        allowed_tools: None,
         agent_id: A,
         server_id: id,
         policy: McpApprovalPolicy::Auto,
@@ -1200,6 +1257,7 @@ async fn api_graph_history_skills_inbox_and_interrupted_reply() -> AppResult<()>
             description: String::new(),
         }),
         Change::Bind(AgentMcpBinding {
+            allowed_tools: None,
             agent_id: B,
             server_id,
             policy: McpApprovalPolicy::AskInInbox,
@@ -1246,6 +1304,7 @@ async fn api_graph_history_skills_inbox_and_interrupted_reply() -> AppResult<()>
         .any(|call| call.agent == C && call.prompt.contains("verified answer")));
     let chat = e.list_chats(B).await?[0].id;
     e.change_plugin(Change::Bind(AgentMcpBinding {
+        allowed_tools: None,
         agent_id: B,
         server_id,
         policy: McpApprovalPolicy::Auto,
@@ -1431,5 +1490,146 @@ async fn knowledge_profile_switch_is_atomic_and_preserves_credentials() -> AppRe
     e.save_knowledge_base(&kb).await?;
     e.delete_api_service(service.id).await?;
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_and_rolling_compaction_preserve_rows_and_only_replay_the_suffix() -> AppResult<()> {
+    use providers::{CancellationToken, ReplyStage};
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let id = e.create_chat(B, "brief").await?.id;
+    let mut settings = e.load_settings().await?;
+    settings.compaction = CompactionSettings {
+        auto_compact_threshold: None,
+        keep_recent_turns: 2,
+    };
+    e.save_settings(&settings).await?;
+    for i in 0..6 {
+        e.send_user_message(id, &format!("turn {i} {}", "example ".repeat(40)))
+            .await?;
+        mesh.idle().await?;
+    }
+    let originals = e.list_messages(id).await?;
+    assert_eq!(originals.len(), 12);
+    let before = e.estimate_context(id, "тест").await?;
+    assert_eq!(before.prompt_tokens, 2);
+    assert_eq!(before.system_tokens, estimated_tokens("instruction"));
+    assert_eq!(
+        before.history_tokens,
+        originals
+            .iter()
+            .map(|m| estimated_tokens(&m.content))
+            .sum::<u32>()
+    );
+    assert_eq!(
+        before.total(),
+        before.system_tokens + before.history_tokens + 2
+    );
+    assert_eq!(mesh.probe.calls.lock().await.len(), 6);
+    let token = CancellationToken::new();
+    token.cancel();
+    assert!(matches!(
+        e.compact_chat(id, token).await,
+        Err(AppError::Cancelled)
+    ));
+    let mut rx = e.subscribe();
+    let s = e.compact_chat(id, CancellationToken::new()).await?;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::RunProgress {
+            stage: ReplyStage::Compacting,
+            ..
+        })
+    ));
+    assert!(matches!(rx.try_recv(),Ok(Event::ChatCompacted{chat_id}) if chat_id==id));
+    assert_eq!(s.through_message_id, originals[7].id);
+    assert!(e.list_messages(id).await? == originals);
+    let after = e.estimate_context(id, "тест").await?;
+    assert_eq!(
+        after.history_tokens,
+        originals[8..]
+            .iter()
+            .map(|m| estimated_tokens(&m.content))
+            .sum::<u32>()
+    );
+    assert_eq!(
+        after.summary_tokens,
+        estimated_tokens(&format!(
+            "## Earlier Conversation Summary\n{}",
+            s.summary_text
+        ))
+    );
+    assert!(after.total() * 2 < before.total());
+    println!(
+        "Synthetic context: {} -> {} estimated tokens",
+        before.total(),
+        after.total()
+    );
+    e.save_chat_summary(id, "edited").await?;
+    e.send_user_message(id, "turn 6").await?;
+    mesh.idle().await?;
+    {
+        let calls = mesh.probe.calls.lock().await;
+        let h = &calls[7].history;
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0].0, "## Earlier Conversation Summary\nedited");
+        assert_eq!(h[1].0, originals[8].content);
+        assert_eq!(h[2].1, originals[11].content);
+    }
+    settings.compaction.auto_compact_threshold = Some(10);
+    e.save_settings(&settings).await?;
+    e.send_user_message(id, "new input").await?;
+    mesh.idle().await?;
+    assert_eq!(
+        e.chat_summary(id).await?.map(|s| s.through_message_id),
+        Some(originals[9].id)
+    );
+    let calls = mesh.probe.calls.lock().await;
+    assert!(calls[8].prompt.contains("edited") && !calls[8].prompt.contains("new input"));
+    assert_eq!(calls[9].history.len(), 3);
+    assert_eq!(calls[9].history[1].0, originals[10].content);
+    assert_eq!(calls[9].history[2].0, "turn 6");
+    drop(calls);
+    e.clear_chat_summary(id).await?;
+    assert!(e.chat_summary(id).await?.is_none());
+    assert_eq!(e.list_messages(id).await?.len(), 16);
+    Ok(())
+}
+#[tokio::test]
+async fn offline_fallback_and_invalid_auto_summary_still_complete_the_turn() -> AppResult<()> {
+    let mesh = Mesh::new().await?;
+    let e = &mesh.engine;
+    let mut settings = e.load_settings().await?;
+    settings.compaction = CompactionSettings {
+        auto_compact_threshold: Some(1),
+        keep_recent_turns: 1,
+    };
+    e.save_settings(&settings).await?;
+    for marker in ["offline fixture", "invalid fixture"] {
+        let id = e.create_chat(B, marker).await?.id;
+        for q in [marker, "recent", "next"] {
+            e.send_user_message(id, q).await?;
+            mesh.idle().await?;
+        }
+        let summary = e.chat_summary(id).await?;
+        if marker.starts_with("offline") {
+            assert!(summary.is_some_and(
+                |s| s.summary_text.contains("Open Issues") && s.summary_text.contains(marker)
+            ));
+        } else {
+            assert!(summary.is_none());
+            assert_eq!(
+                mesh.probe
+                    .calls
+                    .lock()
+                    .await
+                    .last()
+                    .map(|c| c.history.len()),
+                Some(2)
+            );
+        }
+        assert_eq!(e.list_messages(id).await?.len(), 6);
+    }
     Ok(())
 }

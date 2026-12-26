@@ -32,6 +32,16 @@ pub struct MessageLink {
 pub trait MeshRepository:
     Send + Sync + crate::PluginRepository + crate::ApiServiceRepository + crate::KnowledgeRepository
 {
+    async fn load_chat_summary(&self, chat: ChatId) -> AppResult<Option<core_domain::ChatSummary>>;
+    async fn save_chat_summary(&self, summary: &core_domain::ChatSummary) -> AppResult<()>;
+    async fn clear_chat_summary(&self, chat: ChatId) -> AppResult<()>;
+    async fn save_tool_artifact(
+        &self,
+        artifact: &core_domain::ToolArtifact,
+        output: &str,
+    ) -> AppResult<()>;
+    async fn tool_artifacts(&self, chat: ChatId) -> AppResult<Vec<core_domain::ToolArtifact>>;
+    async fn tool_output(&self, chat: ChatId, id: core_domain::ToolCallId) -> AppResult<String>;
     async fn load_settings(&self) -> AppResult<core_domain::AppSettings>;
     async fn save_settings(&self, settings: &core_domain::AppSettings) -> AppResult<()>;
     async fn create_workspace(&self, value: &Workspace) -> AppResult<()>;
@@ -147,7 +157,7 @@ pub trait MeshRepository:
     async fn recent_documents(
         &self,
         chat: ChatId,
-        exclude: MessageId,
+        exclude: Option<MessageId>,
     ) -> AppResult<Vec<(MessageId, String, String)>>;
     async fn attachment_bytes(
         &self,

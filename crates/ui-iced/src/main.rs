@@ -6,6 +6,7 @@ mod api;
 mod artifact;
 mod attachments;
 mod composer;
+mod context;
 mod data;
 mod drafts;
 mod graph;
@@ -127,6 +128,7 @@ enum Msg {
     Filter(mission::Filter),
     GraphPanel(mission::Panel),
     Artifact(artifact::Input),
+    Context(context::Input),
     Attach(attachments::Input),
     Viewer(viewer::Input),
     Limits(limits::Input),
@@ -186,6 +188,7 @@ struct LoginAttempt {
 }
 struct App {
     nav: Navigation,
+    context: context::State,
     inspector: Option<(ChatId, view::InspectorTab)>,
     mission: mission::Mission,
     palette: Option<palette::Palette>,
@@ -242,6 +245,7 @@ impl App {
     fn boot(path: PathBuf) -> (Self, Task<Msg>) {
         let app = Self {
             nav: Navigation::default(),
+            context: Default::default(),
             inspector: None,
             mission: Default::default(),
             palette: None,
@@ -495,6 +499,7 @@ impl App {
             task = Task::batch([task, self.remote_update(remote::Input::ToggleQr)]);
         }
         if let Some(id) = edited {
+            task = Task::batch([task, self.schedule_rag(id)]);
             if self.nav.checked_drafts.contains(&id) && self.draft_preview(id).is_none() {
                 self.nav.checked_drafts.remove(&id);
             }
@@ -511,6 +516,7 @@ impl App {
             self.agent_menu = None;
         }
         match msg {
+            Msg::Context(input) => return self.context_update(input),
             Msg::Update(input) => return self.updates.apply(input),
             Msg::Api(input) => return self.api_update(input),
             Msg::Kb(input) => return self.kb_update(input),
@@ -622,7 +628,13 @@ impl App {
                                 .checked_drafts
                                 .retain(|id| current.contains_key(id));
                         }
-                        return limits;
+                        self.context.retain(&self.feed.data);
+                        let estimates: Vec<_> = [self.selection.chat, self.selection.split]
+                            .into_iter()
+                            .flatten()
+                            .map(|id| self.schedule_rag(id))
+                            .collect();
+                        return Task::batch(estimates.into_iter().chain([limits]));
                     }
                     Err(e) => self.notice = Some((e, true)),
                 }
@@ -660,6 +672,7 @@ impl App {
                         self.refresh_limits(Some(*agent_id)),
                         self.refresh_spending(),
                     ]),
+                    Some(Event::ChatCompacted { .. }) => self.refresh_spending(),
                     None => Task::batch([self.refresh_limits(None), self.refresh_spending()]),
                     _ => Task::none(),
                 };

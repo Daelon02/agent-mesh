@@ -34,6 +34,14 @@ pub(super) fn payload(
             turns.push(turn("assistant", answer));
         }
     }
+    // Only the stable prefix is cached. New input and later tool results stay volatile.
+    if protocol == AnthropicMessages {
+        if let Some(last) = turns.last_mut() {
+            let text = last["content"].take();
+            last["content"] =
+                json!([{"type":"text","text":text,"cache_control":{"type":"ephemeral"}}]);
+        }
+    }
     if request.images.is_empty() {
         turns.push(turn("user", &request.prompt));
     } else if protocol == AnthropicMessages {
@@ -90,7 +98,12 @@ pub(super) fn payload(
     if let Some(system) = &request.system_prompt {
         match protocol {
             GeminiGenerateContent => body["systemInstruction"] = json!({"parts":[{"text":system}]}),
-            AnthropicMessages => body["system"] = json!(system),
+            AnthropicMessages => {
+                if !system.trim().is_empty() {
+                    body["system"] =
+                        json!([{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}]);
+                }
+            }
             OpenAiResponses => body["instructions"] = json!(system),
             OpenAiChatCompletions => {}
         }

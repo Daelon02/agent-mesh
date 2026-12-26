@@ -353,25 +353,18 @@ impl MeshOrchestrator {
         request.prompt.insert_str(0, &context);
         request.attach(&std::mem::take(&mut job.input.files));
         let channel = job.agent.auth_mode.channel();
-        let stateless = matches!(
-            channel,
-            core_domain::AuthChannel::OAuth | core_domain::AuthChannel::ApiKey
-        );
-        if stateless || job.chat.external_thread_id.is_none() {
-            let imported = self.repo.imported_message_count(job.chat.id).await?;
-            if stateless || imported > 0 || channel == core_domain::AuthChannel::Subscription {
-                let messages = self.repo.list_messages(job.chat.id).await?;
-                let documents = if stateless {
-                    self.repo
-                        .recent_documents(job.chat.id, job.input_id)
-                        .await?
-                } else {
-                    Vec::new()
-                };
-                request.history = history(messages, imported, job.input_id, documents);
-            }
-        }
-        let rules = self.load_settings().await?.global_instructions;
+        let settings = self.load_settings().await?;
+        request.history = self
+            .replay(
+                &job.chat,
+                &job.agent,
+                job.input_id,
+                job.run_id,
+                settings.compaction,
+                &job.cancel,
+            )
+            .await?;
+        let rules = settings.global_instructions;
         let skills = tokio::select! {
         _=job.cancel.cancelled()=>return Err(AppError::Cancelled),
         r=self.prepare_tools(&job.agent,job.chat.id,job.run_id,job.cancel.clone(),&mut request)=>r?
@@ -493,18 +486,32 @@ fn safe_failure(error: &AppError) -> &'static str {
 // In subsequent local runs only completed turns are eligible for replay.
 const HISTORY_BYTES: usize = 256 * 1024;
 
-fn history(
+pub(super) fn prepare_history(
     mut messages: Vec<ChatMessage>,
     imported: usize,
-    current: MessageId,
+    current: Option<MessageId>,
     documents: Vec<(MessageId, String, String)>,
-) -> Vec<(String, String)> {
+) -> Vec<ChatMessage> {
     use std::collections::HashMap;
     let mut excerpts: HashMap<MessageId, Vec<_>> = HashMap::new();
     for (id, name, text) in documents {
         excerpts.entry(id).or_default().push((name, text));
     }
-    messages.retain(|m| m.id != current);
+    // Keep imported roles, but omit failed, cancelled and in-flight local requests
+    // from both the summary input and the context meter.
+    let local = messages.split_off(imported.min(messages.len()));
+    let mut pending = None;
+    for m in local.into_iter().filter(|m| Some(m.id) != current) {
+        match m.role {
+            MessageRole::User => pending = Some(m),
+            MessageRole::Assistant => {
+                if let Some(user) = pending.take() {
+                    messages.extend([user, m]);
+                }
+            }
+            _ => {}
+        }
+    }
     for message in messages.iter_mut().filter(|m| m.role == MessageRole::User) {
         if let Some(files) = excerpts.remove(&message.id) {
             for (name, text) in files {
@@ -512,6 +519,10 @@ fn history(
             }
         }
     }
+    messages
+}
+
+pub(super) fn history(messages: Vec<ChatMessage>, imported: usize) -> Vec<(String, String)> {
     const IMPORT_BUDGET: usize = 128 * 1024;
     let mut turns = Vec::new();
     let mut pending = None;
@@ -546,16 +557,9 @@ fn history(
     if let Some(last) = pending.take() {
         turns.push((last, String::new()));
     }
-    for m in messages {
-        match m.role {
-            MessageRole::User => pending = Some(m.content),
-            MessageRole::Assistant => {
-                if let Some(q) = pending.take() {
-                    turns.push((q, m.content));
-                }
-            }
-            _ => {}
-        }
+    // prepare_history leaves only complete local pairs after the imported prefix.
+    while let (Some(q), Some(a)) = (messages.next(), messages.next()) {
+        turns.push((q.content, a.content));
     }
     let mut remaining = HISTORY_BYTES;
     let mut keep = turns.len();
@@ -602,7 +606,7 @@ mod tests {
         ];
         let current = messages[1].id;
         assert_eq!(
-            history(messages, 0, current, Vec::new()),
+            history(prepare_history(messages, 0, Some(current), Vec::new()), 0),
             vec![("previous".into(), "reply".into())]
         );
     }

@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub enum Source {
+    Tool(ChatId, ToolCallId),
     Code {
         label: String,
         body: Arc<str>,
@@ -20,6 +21,7 @@ pub enum Input {
     Open(Source),
     Loaded(Uuid, Result<Option<Arc<str>>, String>),
     CopyFile(MessageId, u32),
+    CopyTool(ChatId, ToolCallId),
     CopyFailed,
     Save(Source),
     Saved(Option<Uuid>, Result<bool, String>),
@@ -43,6 +45,7 @@ pub enum Content {
 impl Source {
     pub fn filename(&self) -> String {
         match self {
+            Self::Tool(_, id) => format!("tool-{id}.json"),
             Self::File { name, .. } => safe_name(name).unwrap_or_else(|| "attachment".into()),
             Self::Code { label, .. } => code_name(label),
         }
@@ -50,6 +53,7 @@ impl Source {
 
     pub async fn bytes(&self, e: &MeshOrchestrator) -> AppResult<Vec<u8>> {
         match self {
+            Self::Tool(chat, id) => Ok(e.tool_output(*chat, *id).await?.into_bytes()),
             Self::Code { body, .. } => Ok(body.as_bytes().to_vec()),
             Self::File {
                 message, ordinal, ..
@@ -173,9 +177,22 @@ impl App {
                 let key = Uuid::now_v7();
                 let content = match &source {
                     Source::Code { body, .. } => Content::Text(Arc::clone(body)),
-                    Source::File { .. } => Content::Loading,
+                    Source::File { .. } | Source::Tool(..) => Content::Loading,
                 };
-                let task = if let Source::File {
+                let task = if let Source::Tool(chat, id) = source {
+                    let Some(e) = self.engine.clone() else {
+                        return Task::none();
+                    };
+                    Task::perform(
+                        async move {
+                            e.tool_output(chat, id)
+                                .await
+                                .map(|s| Some(Arc::from(s)))
+                                .map_err(error)
+                        },
+                        move |r| Msg::Artifact(Input::Loaded(key, r)),
+                    )
+                } else if let Source::File {
                     message, ordinal, ..
                 } = &source
                 {
@@ -212,6 +229,17 @@ impl App {
                         Ok(None)=>Content::Unavailable("Only the filename was saved in this older chat. Attach the original again to preview or export it.".into()),
                         Err(reason)=>Content::Unavailable(reason),
                     };
+                }
+            }
+            Input::CopyTool(chat, id) => {
+                if let Some(e) = self.engine.clone() {
+                    return Task::perform(
+                        async move { e.tool_output(chat, id).await },
+                        |r| match r {
+                            Ok(s) => Msg::CopyCode(Arc::from(s)),
+                            Err(_) => Msg::Artifact(Input::CopyFailed),
+                        },
+                    );
                 }
             }
             Input::CopyFile(message, ordinal) => {

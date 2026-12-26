@@ -203,7 +203,41 @@ impl App {
             row![note(if dirty { lang.tr("Unsaved changes") } else { lang.tr("Applies to new replies in every project") }),
                 horizontal_space(), action(lang.tr("Save"), Msg::Settings(Input::SaveInstructions))].align_y(Center)
         ].spacing(14));
-        column![language, shortcuts, instructions]
+        let current = self.settings.values.compaction;
+        let mut thresholds = row![].spacing(4);
+        for (limit, label) in [
+            (None, lang.tr("Off")),
+            (Some(16000), "16k"),
+            (Some(20000), "20k"),
+            (Some(24000), "24k"),
+            (Some(40000), "40k"),
+        ] {
+            thresholds = thresholds.push(choice(
+                current.auto_compact_threshold == limit,
+                label,
+                Input::Compaction(CompactionSettings {
+                    auto_compact_threshold: limit,
+                    ..current
+                }),
+            ));
+        }
+        let turns = iced::widget::row([4, 6, 10].map(|n| {
+            choice(
+                current.keep_recent_turns == n,
+                &n.to_string(),
+                Input::Compaction(CompactionSettings {
+                    keep_recent_turns: n,
+                    ..current
+                }),
+            )
+        }))
+        .spacing(6);
+        let budget=card(column![
+            title(lang.tr("Auto-compact threshold"),17),thresholds,
+            note(lang.tr("Summaries use the active model and may cost extra. Original messages stay on this device.")),
+            title(lang.tr("Keep recent turns"),15),turns
+        ].spacing(10));
+        column![language, shortcuts, instructions, budget]
             .spacing(16)
             .into()
     }

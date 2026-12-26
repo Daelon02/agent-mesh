@@ -93,6 +93,8 @@ pub enum UpdateCheck {
 #[serde(default, deny_unknown_fields)]
 pub struct AppSettings {
     #[serde(default)]
+    pub compaction: crate::CompactionSettings,
+    #[serde(default)]
     pub remote_control: RemoteControlSettings,
     pub update_check: UpdateCheck,
     pub ui_language: UiLanguage,
@@ -106,6 +108,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            compaction: Default::default(),
             remote_control: RemoteControlSettings::default(),
             update_check: UpdateCheck::default(),
             ui_language: UiLanguage::default(),
@@ -120,6 +123,11 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn validate(&self) -> AppResult<()> {
+        if !(1..=50).contains(&self.compaction.keep_recent_turns)
+            || self.compaction.auto_compact_threshold == Some(0)
+        {
+            return Err(AppError::Validation("Invalid context budget".into()));
+        }
         if matches!(
             self.remote_control.mode,
             RemoteAccessMode::LoopbackOnly { port: 0 }
@@ -138,39 +146,7 @@ impl AppSettings {
             ));
         }
         // Reject recognizable credentials even when pasted into a rules file.
-        let sensitive = [
-            "bearer ",
-            "-----begin private key",
-            "-----begin rsa private key",
-            "sk-proj-",
-            "sk-ant-",
-            "ghp_",
-            "github_pat_",
-            "ya29.",
-        ];
-        let assignments = [
-            "api_key",
-            "api-key",
-            "apikey",
-            "client_secret",
-            "access_token",
-            "refresh_token",
-            "password",
-            "authorization",
-            "cookie",
-            "token",
-        ];
-        let compact: String = instructions
-            .chars()
-            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
-            .collect();
-        if sensitive.iter().any(|s| instructions.contains(s))
-            || assignments.iter().any(|key| {
-                compact
-                    .match_indices(key)
-                    .any(|(i, _)| compact[i + key.len()..].starts_with([':', '=']))
-            })
-        {
+        if crate::contains_credentials(&instructions) {
             return Err(AppError::Validation(
                 "Remove credentials from global instructions before saving.".into(),
             ));

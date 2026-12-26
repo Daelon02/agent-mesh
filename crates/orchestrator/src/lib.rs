@@ -4,6 +4,7 @@
 mod api;
 pub use api::ApiServiceStatus;
 mod catalog;
+mod context;
 mod drafts;
 mod kb;
 pub use drafts::{DraftKey, DraftVersion};
@@ -43,6 +44,7 @@ pub struct MeshOrchestrator {
     api_versions: Arc<Mutex<HashMap<core_domain::ApiServiceId, u64>>>,
     events: broadcast::Sender<OrchestratorEvent>,
     drafts: Arc<Mutex<HashMap<ChatId, DraftVersion>>>,
+    summary_locks: Arc<Mutex<HashMap<ChatId, std::sync::Weak<Mutex<()>>>>>,
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
 }
@@ -92,6 +94,7 @@ impl MeshOrchestrator {
             factory,
             events,
             drafts: Arc::default(),
+            summary_locks: Arc::default(),
             state: Arc::default(),
             changed: Arc::default(),
         }

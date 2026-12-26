@@ -671,11 +671,16 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
         .await
         .map_err(sql_err)?;
     let prior = upgraded.load_settings().await?;
+    assert_eq!(prior.compaction, CompactionSettings::default());
     assert_eq!(prior.remote_control.mode, RemoteAccessMode::Disabled);
     assert_eq!(prior.ui_language, UiLanguage::English);
     assert_eq!(prior.update_check, UpdateCheck::Manual);
     assert_eq!(prior.theme_preset, ThemePreset::Nord);
     let mut settings = AppSettings {
+        compaction: CompactionSettings {
+            auto_compact_threshold: None,
+            keep_recent_turns: 4,
+        },
         remote_control: RemoteControlSettings {
             mode: RemoteAccessMode::Lan { port: 8787 },
             ..Default::default()
@@ -692,6 +697,11 @@ async fn app_settings_upgrade_from_v11_and_round_trip() -> AppResult<()> {
     upgraded.pool().close().await;
     let reopened = SqliteRepository::connect_and_migrate(&url).await?;
     assert!(reopened.load_settings().await? == settings);
+    for keep in [0, 51] {
+        settings.compaction.keep_recent_turns = keep;
+        assert!(reopened.save_settings(&settings).await.is_err());
+    }
+    settings.compaction.keep_recent_turns = 4;
     settings.global_instructions = "access_token=placeholder".into();
     assert!(reopened.save_settings(&settings).await.is_err());
     settings.global_instructions.clear();
@@ -741,12 +751,15 @@ async fn plugins_round_trip_model_bindings_and_cascade() -> AppResult<()> {
     assert!(r.get_marketplace(src.id).await? == src);
     let model = Some(ModelId("model".into()));
     let mut b = AgentMcpBinding {
+        allowed_tools: None,
         agent_id: A,
         server_id,
         policy: McpApprovalPolicy::AskInInbox,
         model: model.clone(),
     };
     r.bind_mcp(&b).await?;
+    assert_eq!(r.list_mcp_bindings().await?[0].allowed_tools, None);
+    b.allowed_tools = Some(vec!["lookup".into()]);
     b.policy = McpApprovalPolicy::Auto;
     r.bind_mcp(&b).await?;
     let k = AgentSkillBinding {
@@ -889,5 +902,70 @@ async fn api_receipts_are_atomic_persistent_and_independent_of_chat_lifetime() -
     assert_eq!(totals[&a].replies, 2);
     assert_eq!(totals[&a].usage.cost_nanos, 78200);
     assert_eq!(totals[&b].usage, receipt);
+    db.record_compaction_usage(a, receipt).await?;
+    let updated = db.api_spending().await?;
+    assert_eq!(updated[&a].replies, 2);
+    assert_eq!(updated[&a].usage.cost_nanos, 78200 + receipt.cost_nanos);
+    Ok(())
+}
+
+#[tokio::test]
+async fn migration_17_summaries_are_scoped_forked_and_cascade() -> AppResult<()> {
+    let r = memory().await?;
+    let version: i64 = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE description = 'context economy' AND success",
+    )
+    .fetch_one(r.pool())
+    .await
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    assert_eq!(version, 17);
+    projects(&r).await?;
+    let source = chat(A);
+    r.create_chat(&source).await?;
+    r.create_chat(&chat(B)).await?;
+    let first = message(101, A, MessageOrigin::Direct);
+    let last = message(102, A, MessageOrigin::Direct);
+    r.insert_message(&first).await?;
+    r.insert_message(&last).await?;
+    let mut s = ChatSummary {
+        chat_id: chat(B).id,
+        through_message_id: last.id,
+        summary_text: "Goal".into(),
+        token_estimate: 1,
+        updated_at: NOW,
+    };
+    assert!(r.save_chat_summary(&s).await.is_err());
+    s.chat_id = source.id;
+    r.save_chat_summary(&s).await?;
+    s.summary_text = "Plan".into();
+    r.save_chat_summary(&s).await?;
+    assert!(r.load_chat_summary(source.id).await?.as_ref() == Some(&s));
+    s.summary_text = "password = placeholder".into();
+    assert!(r.save_chat_summary(&s).await.is_err());
+    for (through, included) in [(first.id, false), (last.id, true)] {
+        let branch = ChatThread {
+            id: ChatId(Uuid::now_v7()),
+            ..source.clone()
+        };
+        r.fork_chat(source.id, through, &branch).await?;
+        let summary = r.load_chat_summary(branch.id).await?;
+        assert_eq!(summary.is_some(), included);
+        if let Some(summary) = summary {
+            assert_eq!(summary.summary_text, "Plan");
+            assert_eq!(
+                Some(summary.through_message_id),
+                r.list_messages(branch.id).await?.last().map(|m| m.id)
+            );
+            assert_ne!(summary.through_message_id, last.id);
+        }
+        r.delete_chat(branch.id).await?;
+        assert!(r.load_chat_summary(branch.id).await?.is_none());
+    }
+    r.clear_chat_summary(source.id).await?;
+    assert!(r.load_chat_summary(source.id).await?.is_none());
+    s.summary_text = "Goal".into();
+    r.save_chat_summary(&s).await?;
+    r.delete_message(last.id).await?;
+    assert!(r.load_chat_summary(source.id).await?.is_none());
     Ok(())
 }

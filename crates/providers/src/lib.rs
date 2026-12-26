@@ -57,14 +57,18 @@ impl ChatRequest {
         }
     }
     fn combined_prompt(&self) -> String {
-        match self
+        let mut buf = String::new();
+        if let Some(system) = self
             .system_prompt
             .as_deref()
-            .filter(|p| !p.trim().is_empty())
+            .filter(|s| !s.trim().is_empty())
         {
-            Some(system) => format!("{system}\n\n{}", self.prompt),
-            None => self.prompt.to_owned(),
+            buf.push_str(system);
+            buf.push_str("\n\n");
         }
+        self.append_history(&mut buf);
+        buf.push_str(&self.prompt);
+        buf
     }
     pub fn new(prompt: impl Into<String>) -> Self {
         Self {

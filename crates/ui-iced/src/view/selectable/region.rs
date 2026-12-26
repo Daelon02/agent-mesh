@@ -85,7 +85,19 @@ struct Region {
 }
 
 pub(crate) fn feed(chat: ChatId, content: impl Into<Ui<'static>>) -> Ui<'static> {
-    region(chat, scrollable(content).anchor_bottom().height(Fill))
+    region(
+        chat,
+        scrollable(content)
+            .anchor_bottom()
+            .height(Fill)
+            .style(|theme, status| {
+                let mut style = scrollable::default(theme, status);
+                // A rounded track bleeds onto the header rule at fractional DPI
+                // when the feed is repainted. Only the movable thumb needs ink.
+                style.vertical_rail.background = None;
+                style
+            }),
+    )
 }
 
 pub(super) fn region(chat: ChatId, child: impl Into<Ui<'static>>) -> Ui<'static> {

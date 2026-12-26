@@ -2131,7 +2131,19 @@ async fn mission_filters_badge_and_offscreen_approval_preview() -> AppResult<()>
     capture(&app, 1320, 840, "unread")?;
     let _ = app.update(Msg::ToggleInspector(PEER));
     capture(&app, 1320, 840, "chain")?;
-    let at = Point::new(869., 191.);
+    // Click the incoming lineage card, even if a summary above it changes height.
+    // The sidebar also lists this chat, so match only within the inspector.
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.into());
+    let size = Size::new(1060., 690.);
+    let mut ui = UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    ui.draw(
+        &mut renderer,
+        &view::theme(app.settings.values.theme_preset),
+        &Default::default(),
+        iced::mouse::Cursor::Unavailable,
+    );
+    let origin = screens::paragraph_in_region(&mut renderer, "Launch brief", size.width - 290.)?;
+    let at = Point::new(origin.x + 4., origin.y + 4.);
     assert!(matches!(
         gesture(&app, at, at).as_slice(),
         [Msg::ChooseChat(CHAT)]
@@ -3215,6 +3227,7 @@ async fn plugins_and_mcp_agent_binding_and_tabs_render() -> AppResult<()> {
     let _ = app.update(result_of(t).await?);
     let t = app.update(Msg::Plugin(Input::Change(PluginChange::Bind(
         AgentMcpBinding {
+            allowed_tools: None,
             agent_id: A,
             server_id: server.id,
             policy: McpApprovalPolicy::AskInInbox,
@@ -3232,6 +3245,24 @@ async fn plugins_and_mcp_agent_binding_and_tabs_render() -> AppResult<()> {
             input_schema: serde_json::json!({}),
         }],
     );
+    let binding = app
+        .plugins
+        .catalog
+        .bindings
+        .iter_mut()
+        .find(|b| b.agent_id == A && b.server_id == server.id)
+        .ok_or_else(|| AppError::NotFound("binding".into()))?;
+    binding.allowed_tools = Some(vec!["search_docs".into()]);
+    app.plugins
+        .catalog
+        .tools
+        .entry(server.id)
+        .or_default()
+        .push(mcp::McpToolDescriptor {
+            name: "read_docs".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
+        });
     app.plugins.page.servers.push(mcp::registry::Entry {
         name: "org.example/docs".into(),
         description: "Documentation search".into(),

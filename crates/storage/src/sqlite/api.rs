@@ -11,6 +11,11 @@ use uuid::Uuid;
 #[async_trait]
 pub trait ApiServiceRepository: Send + Sync {
     async fn chat_usage(&self, chat: ChatId) -> AppResult<HashMap<MessageId, ApiUsage>>;
+    async fn record_compaction_usage(
+        &self,
+        service: ApiServiceId,
+        usage: ApiUsage,
+    ) -> AppResult<()>;
     async fn api_spending(&self) -> AppResult<HashMap<ApiServiceId, ApiSpending>>;
     async fn save_api_service(&self, service: &ApiServiceConfig) -> AppResult<()>;
     async fn get_api_service(&self, id: ApiServiceId) -> AppResult<ApiServiceConfig>;
@@ -49,9 +54,17 @@ impl ApiServiceRepository for SqliteRepository {
         .map(|row| Ok((MessageId(id(row, "message_id")?), usage(row)?)))
         .collect()
     }
+    async fn record_compaction_usage(
+        &self,
+        service: ApiServiceId,
+        usage: ApiUsage,
+    ) -> AppResult<()> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        insert_usage(&mut conn, None, service, usage).await
+    }
     async fn api_spending(&self) -> AppResult<HashMap<ApiServiceId, ApiSpending>> {
         sqlx::query(
-            "SELECT service_id, COUNT(*) replies, SUM(input_tokens) input_tokens,
+            "SELECT service_id, SUM(purpose='reply') replies, SUM(input_tokens) input_tokens,
             SUM(output_tokens) output_tokens, SUM(cached_tokens) cached_tokens,
             SUM(cost_nanos) cost_nanos, SUM(requests) requests, SUM(reported) reported,
             SUM(priced) priced FROM api_usage GROUP BY service_id",
@@ -157,16 +170,16 @@ fn usage(row: &SqliteRow) -> AppResult<ApiUsage> {
 }
 pub(super) async fn insert_usage(
     conn: &mut sqlx::SqliteConnection,
-    message: MessageId,
+    message: Option<MessageId>,
     service: ApiServiceId,
     u: ApiUsage,
 ) -> AppResult<()> {
     let number = |n| i64::try_from(n).map_err(|_| AppError::Storage("Invalid API usage".into()));
     sqlx::query(
         "INSERT INTO api_usage(message_id,service_id,input_tokens,output_tokens,
-                 cached_tokens,cost_nanos,requests,reported,priced) VALUES(?,?,?,?,?,?,?,?,?)",
+                 cached_tokens,cost_nanos,requests,reported,priced,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)",
     )
-    .bind(message.to_string())
+    .bind(message.map_or_else(Uuid::now_v7,|id|id.0).to_string())
     .bind(service.to_string())
     .bind(number(u.input_tokens)?)
     .bind(number(u.output_tokens)?)
@@ -175,6 +188,7 @@ pub(super) async fn insert_usage(
     .bind(number(u.requests)?)
     .bind(number(u.reported)?)
     .bind(number(u.priced)?)
+    .bind(if message.is_some() {"reply"} else {"summary"})
     .execute(conn)
     .await
     .map_err(db)?;

@@ -22,6 +22,7 @@ pub enum Input {
     Language(UiLanguage),
     UpdateCheck(UpdateCheck),
     Shortcut(SendShortcut),
+    Compaction(CompactionSettings),
     Theme(ThemePreset),
     Scale(FontScale),
     Mode(EdgeMode),
@@ -118,6 +119,7 @@ impl App {
                     iced::widget::scrollable::RelativeOffset::START,
                 );
             }
+            Input::Compaction(settings) => self.settings.values.compaction = settings,
             Input::UpdateCheck(check) => self.settings.values.update_check = check,
             Input::Language(value) => self.settings.values.ui_language = value,
             Input::Shortcut(value) => self.settings.values.send_shortcut = value,
@@ -156,7 +158,14 @@ impl App {
                     return Task::none();
                 };
                 match result {
-                    Ok(()) => self.settings.persisted = Arc::unwrap_or_clone(written),
+                    Ok(()) => {
+                        let rules_changed = self.settings.persisted.global_instructions
+                            != written.global_instructions;
+                        self.settings.persisted = Arc::unwrap_or_clone(written);
+                        if rules_changed {
+                            return Task::batch([self.reload(), self.persist_settings()]);
+                        }
+                    }
                     Err(e) => {
                         if self.settings.values.remote_control
                             != self.settings.persisted.remote_control

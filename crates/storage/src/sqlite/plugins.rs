@@ -134,7 +134,7 @@ impl PluginRepository for SqliteRepository {
         )
     }
     async fn bind_mcp(&self, b: &AgentMcpBinding) -> AppResult<()> {
-        sqlx::query("INSERT INTO agent_mcp_bindings(agent_id,server_id,model,policy) VALUES(?,?,?,?) ON CONFLICT(agent_id,server_id) DO UPDATE SET model=excluded.model,policy=excluded.policy").bind(b.agent_id.to_string()).bind(b.server_id.to_string()).bind(b.model.as_ref().map(|m|&m.0)).bind(tag(b.policy)?).execute(&self.pool).await.map_err(db)?;
+        sqlx::query("INSERT INTO agent_mcp_bindings(agent_id,server_id,model,policy,allowed_tools) VALUES(?,?,?,?,?) ON CONFLICT(agent_id,server_id) DO UPDATE SET model=excluded.model,policy=excluded.policy,allowed_tools=excluded.allowed_tools").bind(b.agent_id.to_string()).bind(b.server_id.to_string()).bind(b.model.as_ref().map(|m|&m.0)).bind(tag(b.policy)?).bind(b.allowed_tools.as_ref().map(encode).transpose()?).execute(&self.pool).await.map_err(db)?;
         Ok(())
     }
     async fn unbind_mcp(&self, agent: AgentId, id: McpServerId) -> AppResult<()> {
@@ -147,7 +147,7 @@ impl PluginRepository for SqliteRepository {
         Ok(())
     }
     async fn list_mcp_bindings(&self) -> AppResult<Vec<AgentMcpBinding>> {
-        sqlx::query("SELECT agent_id,server_id,model,policy FROM agent_mcp_bindings ORDER BY agent_id,server_id").fetch_all(&self.pool).await.map_err(db)?.iter().map(|r|Ok(AgentMcpBinding{agent_id:AgentId(parse_id(r,"agent_id")?),server_id:McpServerId(parse_id(r,"server_id")?),model:r.try_get::<Option<String>,_>("model").map_err(db)?.map(ModelId),policy:if r.try_get::<String,_>("policy").map_err(db)?=="Auto"{McpApprovalPolicy::Auto}else{McpApprovalPolicy::AskInInbox}})).collect()
+        sqlx::query("SELECT agent_id,server_id,model,policy,allowed_tools FROM agent_mcp_bindings ORDER BY agent_id,server_id").fetch_all(&self.pool).await.map_err(db)?.iter().map(|r|Ok(AgentMcpBinding{allowed_tools:r.try_get::<Option<String>,_>("allowed_tools").map_err(db)?.map(decode).transpose()?,agent_id:AgentId(parse_id(r,"agent_id")?),server_id:McpServerId(parse_id(r,"server_id")?),model:r.try_get::<Option<String>,_>("model").map_err(db)?.map(ModelId),policy:if r.try_get::<String,_>("policy").map_err(db)?=="Auto"{McpApprovalPolicy::Auto}else{McpApprovalPolicy::AskInInbox}})).collect()
     }
     async fn bind_skill(&self, b: &AgentSkillBinding) -> AppResult<()> {
         sqlx::query("INSERT INTO agent_skill_bindings(agent_id,skill_id,model) VALUES(?,?,?) ON CONFLICT(agent_id,skill_id) DO UPDATE SET model=excluded.model").bind(b.agent_id.to_string()).bind(b.skill_id.to_string()).bind(b.model.as_ref().map(|m|&m.0)).execute(&self.pool).await.map_err(db)?;

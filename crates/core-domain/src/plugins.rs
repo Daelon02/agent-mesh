@@ -29,6 +29,8 @@ pub enum McpApprovalPolicy {
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMcpBinding {
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
     pub agent_id: AgentId,
     pub server_id: McpServerId,
     pub model: Option<ModelId>,

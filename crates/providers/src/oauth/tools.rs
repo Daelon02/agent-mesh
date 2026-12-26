@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use WireProtocol::*;
 pub(super) fn declare(p: WireProtocol, req: &ChatRequest, body: &mut Value) {
     let Some(host) = &req.tools else { return };
-    let tools=host.tools().into_iter().map(|t|{
+    let mut specs = host.tools();
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut tools=specs.into_iter().map(|t|{
  let f=json!({"name":t.name,"description":t.description,"parameters":t.schema});
  match p{
  OpenAiResponses=>json!({"type":"function","name":t.name,"description":t.description,"parameters":t.schema}),
@@ -15,6 +17,10 @@ pub(super) fn declare(p: WireProtocol, req: &ChatRequest, body: &mut Value) {
  GeminiGenerateContent=>f,
  }
  }).collect::<Vec<_>>();
+    let Some(last) = tools.last_mut() else { return };
+    if p == AnthropicMessages {
+        last["cache_control"] = json!({"type":"ephemeral"});
+    }
     body["tools"] = if p == GeminiGenerateContent {
         json!([{"functionDeclarations":tools}])
     } else {
@@ -205,6 +211,65 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+    struct Pair;
+    #[async_trait::async_trait]
+    impl ToolHost for Pair {
+        fn tools(&self) -> Vec<crate::ToolSpec> {
+            ["zulu", "alpha"]
+                .into_iter()
+                .map(|name| crate::ToolSpec {
+                    name: name.into(),
+                    description: String::new(),
+                    schema: json!({"type":"object"}),
+                })
+                .collect()
+        }
+        async fn call(&self, _: &str, _: Value) -> AppResult<Value> {
+            Err(bad())
+        }
+    }
+    #[test]
+    fn stable_tools_and_ephemeral_breakpoints_end_before_live_input() -> AppResult<()> {
+        let mut req = ChatRequest::new("current");
+        req.model = Some(core_domain::ModelId("model".into()));
+        let api = |_: &str| url::Url::parse("about:blank").map_err(|_| bad());
+        let (_, empty) = crate::oauth::wire::payload(AnthropicMessages, &req, api)?;
+        assert!(!empty.to_string().contains("cache_control"));
+        req.system_prompt = Some("rules".into());
+        req.tools = Some(Arc::new(Pair));
+        req.history = vec![
+            ("summary".into(), String::new()),
+            ("question".into(), "answer".into()),
+        ];
+        for p in [
+            OpenAiResponses,
+            OpenAiChatCompletions,
+            AnthropicMessages,
+            GeminiGenerateContent,
+        ] {
+            let (_, mut body) = crate::oauth::wire::payload(p, &req, api)?;
+            declare(p, &req, &mut body);
+            let tools = body["tools"].to_string();
+            assert!(tools.find("alpha").ok_or_else(bad)? < tools.find("zulu").ok_or_else(bad)?);
+            if p == AnthropicMessages {
+                assert_eq!(body["system"][0]["text"], "rules");
+                assert_eq!(body["messages"][0]["content"], "summary");
+                assert_eq!(body["messages"][2]["content"][0]["text"], "answer");
+                assert_eq!(body["messages"][3]["content"], "current");
+                for v in [
+                    &body["system"][0],
+                    &body["tools"][1],
+                    &body["messages"][2]["content"][0],
+                ] {
+                    assert_eq!(v["cache_control"], json!({"type":"ephemeral"}));
+                }
+                assert_eq!(body.to_string().matches("cache_control").count(), 3);
+            } else {
+                assert!(!body.to_string().contains("cache_control"));
+            }
+        }
+        Ok(())
+    }
     struct Mock(AtomicUsize);
     #[async_trait::async_trait]
     impl ToolHost for Mock {

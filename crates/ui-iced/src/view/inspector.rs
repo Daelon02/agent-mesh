@@ -8,7 +8,7 @@ pub enum InspectorTab {
 }
 
 impl App {
-    pub(super) fn inspector_view(&self, d: &Data, id: ChatId, page: InspectorTab) -> Ui<'static> {
+    pub(super) fn inspector_view(&self, d: &Data, id: ChatId, page: InspectorTab) -> Ui<'_> {
         let lang = self.language();
         let Some(chat) = d.chat(id) else {
             return note(lang.tr("Chat unavailable"));
@@ -32,7 +32,9 @@ impl App {
             tabs = tabs.push(tab(label, Msg::Inspect(id, kind), kind == page));
         }
         let content = match page {
-            InspectorTab::Lineage => lineage(lang, d, chat),
+            InspectorTab::Lineage => column![self.summary_panel(id), lineage(lang, d, chat)]
+                .spacing(12)
+                .into(),
             InspectorTab::Artifacts => artifacts(lang, d, chat),
         };
         let body = column![
@@ -324,6 +326,33 @@ fn artifacts(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
         }
     }
     let mut list = column![].spacing(12).width(Fill);
+    let outputs = d
+        .outputs
+        .get(&chat.id)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !outputs.is_empty() {
+        list = list.push(section(lang.tr("Tool Outputs")));
+        for item in outputs {
+            let src = Source::Tool(chat.id, item.call_id);
+            list = list.push(artifact_card(
+                lang,
+                column![
+                    title(short(&item.label, 26), 14),
+                    note(format!(
+                        "{} · {}",
+                        lang.tr("Run"),
+                        short(&item.run_id.to_string(), 16)
+                    ))
+                ]
+                .spacing(3)
+                .into(),
+                Msg::Artifact(Input::Open(src.clone())),
+                Some(Msg::Artifact(Input::CopyTool(chat.id, item.call_id))),
+                src,
+            ));
+        }
+    }
     if nc > 0 {
         list = list
             .push(section(&localized!(
@@ -342,7 +371,7 @@ fn artifacts(lang: UiLanguage, d: &Data, chat: &ChatThread) -> Ui<'static> {
             )))
             .push(files);
     }
-    if nc + nf == 0 {
+    if outputs.is_empty() && nc + nf == 0 {
         list = list.push(note(
             lang.tr("Code blocks and attachments from this chat will appear here."),
         ));

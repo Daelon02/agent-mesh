@@ -21,6 +21,7 @@ pub(super) fn overlay<'a>(
     let code = matches!(p.source, Source::Code { .. });
     let name = p.source.filename();
     let kind = match &p.source {
+        Source::Tool(..) => lang.tr("Tool Outputs").into(),
         Source::Code { label, .. } if label == "Code" => lang.tr("Code").to_owned(),
         Source::Code { label, .. } => {
             localized!(lang, "Code  ·  {}", "Код  ·  {}", short(label, 34))

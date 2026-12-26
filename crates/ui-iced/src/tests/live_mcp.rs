@@ -195,6 +195,7 @@ async fn bind(
     }))
     .await?;
     e.change_plugin(Change::Bind(AgentMcpBinding {
+        allowed_tools: None,
         agent_id: id,
         server_id,
         model: None,
