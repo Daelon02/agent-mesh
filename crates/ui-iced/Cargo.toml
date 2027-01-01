@@ -37,7 +37,7 @@ two-face.workspace = true
 core-domain.workspace = true
 iced = { workspace = true, features = ["svg"] }
 iced_tiny_skia = { version = "0.14", default-features = false }
-resvg = { version = "0.42", default-features = false }
+resvg = { version = "0.45", default-features = false }
 orchestrator.workspace = true
 providers.workspace = true
 storage.workspace = true
