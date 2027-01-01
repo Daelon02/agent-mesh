@@ -46,7 +46,7 @@ remote-control = { path = "crates/remote-control" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"] }
 qrcode = { version = "0.14", default-features = false }
 subtle = { version = "2.6", default-features = false }
-if-addrs = "0.14"
+if-addrs = "0.16"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
